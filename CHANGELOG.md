@@ -4,6 +4,22 @@ All notable changes to the Car Rental System are documented in this file.
 The detailed v1.0 → v2.0 story lives in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
 
+## [3.11.0] — 2026-11-23
+
+### Added
+
+- **Every report export now downloads from the live demo** — the
+  `EM_JS` hand-off extends beyond the PNG/PDF reports: option 10
+  offers all four written files (fleet / bookings / loyalty CSVs +
+  `report.json`) and option 17 offers the monthly CSV. The download
+  chips serve real `text/csv` / `application/json` Blobs alongside
+  the existing `image/png` / `application/pdf` ones — five formats,
+  zero JavaScript re-implementation.
+- **WASM smoke test expanded** — the Node session now runs option 10
+  first and asserts five hand-offs: the three CSV names, the JSON
+  (`{` first byte), and the consolidated PDF (`%` first byte,
+  size > 800 KB).
+
 ## [3.10.0] — 2026-11-23
 
 ### Added

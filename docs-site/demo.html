@@ -154,8 +154,8 @@
     customer <span class="kbd">ali / customer123</span> — type the number at
     <code>Choice:</code> and press Enter — or press <b>▶ Auto-play demo</b>
     and watch a narrated full shift run by itself. On a phone, wide tables scroll sideways.
-  Manager options 18-21 save PNG/PDF reports — in this demo the saved file
-  appears under the terminal as a one-click download chip.
+  Manager options 10, 17-21 save CSV/JSON/PNG/PDF reports — in this demo every
+  saved file appears under the terminal as a one-click download chip.
   </p>
 
   <div class="cards">
@@ -203,9 +203,10 @@
   var autoplayRequested = sessionStorage.getItem('crsAutoPlay') === '1';
   if (autoplayRequested) sessionStorage.removeItem('crsAutoPlay');
 
-  /* Report downloads (v3.10.0): the browser build hands every report
-   * the program saves (options 18-21) to the page; each arrives as a
-   * one-click chip under the terminal plus a toast. */
+  /* Report downloads (v3.11.0): the browser build hands every report
+   * the program saves (options 10, 17-21: three CSVs + JSON, the
+   * monthly CSV, three PNGs and the consolidated PDF) to the page;
+   * each arrives as a one-click chip under the terminal plus a toast. */
   function humanSize(n)
   {
     return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB'
@@ -213,7 +214,10 @@
   }
   function triggerDownload(name, bytes)
   {
-    var type = /\.pdf$/i.test(name) ? 'application/pdf' : 'image/png';
+    var type = /\.pdf$/i.test(name) ? 'application/pdf'
+             : /\.json$/i.test(name) ? 'application/json'
+             : /\.csv$/i.test(name) ? 'text/csv'
+             : 'image/png';
     var url = URL.createObjectURL(new Blob([bytes], { type: type }));
     var a = document.createElement('a');
     a.href = url;
