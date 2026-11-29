@@ -39,6 +39,7 @@ There is also a live landing page, deployed automatically on every push:
 ## 🌐 Run it in your browser — live demo
 
 No clone, no compiler, no install: the landing page's **[live demo](https://abolfazlrwm.github.io/Car-Rental-System/demo.html)**
+(also mirrored on Vercel: [car-rental-system-phi-swart.vercel.app/demo.html](https://car-rental-system-phi-swart.vercel.app/demo.html))
 compiles the same `mainApp.cpp` + `manager_system/*.cpp` to WebAssembly
 (Emscripten) and runs the *real* binary in your tab — same menus, same
 hand-built AVL tree, hash table, priority queue, same audit trail —
