@@ -50,7 +50,7 @@
 #include "manager_system/RestServer.h"
 
 /* Program version, reported by --version / --help. */
-static const char *APP_VERSION = "3.10.0";
+static const char *APP_VERSION = "3.11.0";
 
 /* ============================================================
  *  Terminal colors (no-ops when stdout is piped)
@@ -1499,11 +1499,21 @@ static void managerMenu(RentalManager &system, bool &running)
         const bool loyaltyOk = system.exportLoyaltyReport("reports/loyalty_report.csv");
         const bool jsonOk = exportJsonReport(system, "reports/report.json");
         if (fleetOk && bookingsOk && loyaltyOk && jsonOk)
+        {
             std::cout << green(std::string(L("  Reports written:\n")) +
                                "    reports/fleet_report.csv\n"
                                "    reports/bookings_report.csv\n"
                                "    reports/loyalty_report.csv\n"
                                "    reports/report.json\n");
+#ifdef __EMSCRIPTEN__
+            // (v3.11.0) browser demo: every written file becomes a
+            // one-click download chip on the page
+            offerReportDownload("reports/fleet_report.csv");
+            offerReportDownload("reports/bookings_report.csv");
+            offerReportDownload("reports/loyalty_report.csv");
+            offerReportDownload("reports/report.json");
+#endif
+        }
         else
             std::cout << red(L("  Could not write the report files.\n"));
         break;
@@ -1584,7 +1594,12 @@ static void managerMenu(RentalManager &system, bool &running)
             name << "reports/monthly_" << r.month << ".csv";
             std::string error;
             if (system.exportMonthlyReport(year, month, name.str(), error))
+            {
                 std::cout << green(L("  Saved to ") + name.str() + "\n");
+#ifdef __EMSCRIPTEN__
+                offerReportDownload(name.str()); // browser demo: one-click download
+#endif
+            }
             else
                 std::cout << red(L("  Could not write ") + name.str() + ": " + error + "\n");
         }

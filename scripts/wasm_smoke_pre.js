@@ -45,10 +45,11 @@ Module['crsFileOffered'] = function (name, bytes)
 };
 Module['printErr'] = function (t) { __out.push('[err] ' + t); };
 
-// login as manager -> save all three reports as one PDF (option 21,
-// November 2026) -> save & logout -> exit. Queued up front, newline
-// per line exactly as a keyboard would deliver them.
-['2', 'admin', 'manager123', '21', '2026', '11', '15', '3'].forEach(
+// login as manager -> write all report files (option 10: three CSVs
+// + JSON, each handed to the page) -> save the consolidated PDF
+// (option 21, November 2026) -> save & logout -> exit. Queued up
+// front, newline per line exactly as a keyboard would deliver them.
+['2', 'admin', 'manager123', '10', '21', '2026', '11', '15', '3'].forEach(
     function (line) { Module['pushInput'](line + '\n'); });
 
 Module['onRuntimeInitialized'] = function ()
@@ -71,10 +72,18 @@ Module['onRuntimeInitialized'] = function ()
             ['seeded fleet', text.indexOf('First run: demo fleet') !== -1],
             ['login', text.indexOf('Welcome, admin (Manager)!') !== -1],
             ['pdf saved', text.indexOf('Saved to reports/all_reports_2026-11.pdf') !== -1],
-            ['pdf offered once', __offers.length === 1],
+            ['five offers', __offers.length === 5],
+            ['csv+json names',
+             __offers.some(function (o) { return o.name === 'fleet_report.csv'; }) &&
+                 __offers.some(function (o) { return o.name === 'bookings_report.csv'; }) &&
+                 __offers.some(function (o) { return o.name === 'loyalty_report.csv'; }) &&
+                 __offers.some(function (o) { return o.name === 'report.json'; })],
+            ['json bytes',
+             __offers.some(function (o) { return o.name === 'report.json' &&
+                 o.head === 123 && o.size > 100; })],
             ['pdf bytes',
-             __offers.length === 1 && __offers[0].name === 'all_reports_2026-11.pdf' &&
-                 __offers[0].head === 37 && __offers[0].size > 800000],
+             __offers.some(function (o) { return o.name === 'all_reports_2026-11.pdf' &&
+                 o.head === 37 && o.size > 800000; })],
             ['clean exit', text.indexOf('Goodbye!') !== -1],
             ['no stderr noise', !text.includes('[err]')],
         ];
