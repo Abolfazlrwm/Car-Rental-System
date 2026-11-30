@@ -56,11 +56,10 @@ class Canvas
     void fill(unsigned char r, unsigned char g, unsigned char b);
     /// Bounds-checked single pixel (no-op outside the canvas).
     void set(int x, int y, unsigned char r, unsigned char g, unsigned char b);
-    void fillRect(int x, int y, int w, int h, unsigned char r,
-                  unsigned char g, unsigned char b);
+    void fillRect(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b);
     /// Draw text at (x, y), scale s (1 = 8px glyphs). ASCII only.
-    void text(int x, int y, const std::string &s, unsigned char r,
-              unsigned char g, unsigned char b, int scale = 1);
+    void text(int x, int y, const std::string &s, unsigned char r, unsigned char g, unsigned char b,
+              int scale = 1);
 
   private:
     int width_;
@@ -75,24 +74,22 @@ bool writePng(const std::string &path, const Canvas &canvas);
 /// Render the monthly report as `path` (bars + figures, same
 /// numbers as the console screen). An all-zero month still
 /// produces a valid image. False with the reason in `errorOut`.
-bool writeMonthlyReportPng(const MonthlyReport &report, int year,
-                           int month, const std::string &path,
-                           std::string &errorOut);
+bool writeMonthlyReportPng(const MonthlyReport &report, int year, int month,
+                           const std::string &path, std::string &errorOut);
 
 /// Render the loyalty program snapshot as `path` (totals, top
 /// member and members per rank as bars). An empty program still
 /// produces a valid image. False with the reason in `errorOut`.
 ///                                             (v3.8.0)
-bool writeLoyaltyOverviewPng(const LoyaltyOverview &overview,
-                             const std::string &path,
+bool writeLoyaltyOverviewPng(const LoyaltyOverview &overview, const std::string &path,
                              std::string &errorOut);
 
 /// Render the fleet analytics dashboard as `path` — the same
 /// AnalyticsReport slices the console screen shows (composition,
 /// price buckets, bookings per car, waitlist depth, upcoming
 /// pickups, chase-ups).                    (v3.8.0)
-bool writeDashboardPng(const AnalyticsReport &report,
-                       const std::string &path, std::string &errorOut);
+bool writeDashboardPng(const AnalyticsReport &report, const std::string &path,
+                       std::string &errorOut);
 
 /// Encode the canvas as PNG bytes in memory (no file I/O) — the
 /// REST layer serves report images straight from this. (v3.9.0)
@@ -101,18 +98,16 @@ std::vector<unsigned char> encodePng(const Canvas &canvas);
 /// Build (without encoding) the monthly report canvas — the
 /// renderer shared by the PNG file, the consolidated PDF and the
 /// REST image endpoints.             (v3.9.0)
-bool renderMonthlyReport(const MonthlyReport &report, int year,
-                         int month, Canvas &out, std::string &errorOut);
+bool renderMonthlyReport(const MonthlyReport &report, int year, int month, Canvas &out,
+                         std::string &errorOut);
 
 /// Build the loyalty snapshot canvas (shared the same way).
 ///                                             (v3.9.0)
-bool renderLoyaltyOverview(const LoyaltyOverview &overview,
-                           Canvas &out, std::string &errorOut);
+bool renderLoyaltyOverview(const LoyaltyOverview &overview, Canvas &out, std::string &errorOut);
 
 /// Build the analytics dashboard canvas (shared the same way).
 ///                                             (v3.9.0)
-bool renderDashboard(const AnalyticsReport &report, Canvas &out,
-                     std::string &errorOut);
+bool renderDashboard(const AnalyticsReport &report, Canvas &out, std::string &errorOut);
 
 } // namespace png
 

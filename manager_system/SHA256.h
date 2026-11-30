@@ -23,7 +23,7 @@
  */
 class SHA256
 {
-public:
+  public:
     /// Returns the 64-character lowercase hex digest of `input`.
     static std::string hash(const std::string &input);
 };

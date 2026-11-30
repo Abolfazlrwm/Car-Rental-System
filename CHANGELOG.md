@@ -4,6 +4,39 @@ All notable changes to the Car Rental System are documented in this file.
 The detailed v1.0 → v2.0 story lives in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
 
+## [3.12.0] — 2026-11-23
+
+### Added
+
+- **Driving-license compliance** — customers carry a license expiry
+  (recorded by the manager). A recorded expiry that has passed — or
+  that ends before the planned return — refuses new bookings, whole
+  recurring series (checked against the LAST occurrence) and rental
+  extensions, each refusal audited as `license.blocked`. Customers
+  without a recorded expiry keep the legacy behaviour, so older data
+  files keep booking unchanged. The manager's new option 22 reviews
+  everything expired or expiring within 30 days and records updates.
+- **Fleet service tracking** — every car carries an odometer and a
+  service interval (default 10,000 km). Manager option 23 shows the
+  fleet most-urgent-first (overdue before due), records forward-only
+  odometer entries and marks services done; both land in the audit
+  trail as `service.odometer` / `service.done`.
+- **One-command backups** — manager option 24 copies all six state
+  CSVs into `data/backups/<timestamp>/` (audited as `data.backup`).
+- **Wider release matrix** — the release workflow now also builds a
+  static `android-x86_64.tar.gz` (Intel Android devices/emulators)
+  and a `windows-arm64.zip` (Windows-on-ARM), both cross-compiled
+  with the same pinned zig toolchain.
+- **users.csv / cars.csv** gained the new columns; legacy files still
+  load (unchecked licenses, 10,000 km intervals, nothing due).
+
+### Tests
+
+- 35 new checks: the pure license states, every booking-path refusal
+  (single, series-last-occurrence, renewal), the expiry review list
+  ordering, odometer validation and the CSV round-trip of both new
+  column groups, plus legacy-file loads and the backup copy.
+
 ## [3.11.0] — 2026-11-23
 
 ### Added

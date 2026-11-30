@@ -419,6 +419,15 @@ bool RentalManager::makeReservation(const std::string &carName, int startDate, i
         return false;
     }
 
+    // (v3.12.0) The recorded license must outlast the planned return.
+    const LicenseState lic = checkLicense(customer->licenseExpiry(), endDate);
+    if (lic != LicenseState::Valid && lic != LicenseState::NotRecorded)
+    {
+        errorOut = licenseRefusalText(*customer, endDate);
+        audit("license.blocked", customer->username() + " " + carName);
+        return false;
+    }
+
     createBooking(customer, car, startDate, endDate);
     audit("reservation.made", carName + " " + Date::toISO(startDate) + ".." + Date::toISO(endDate));
     return true;
@@ -472,6 +481,17 @@ bool RentalManager::makeRecurringReservation(const std::string &carName, int sta
     // Atomic creation: every occurrence must clear the schedule
     // BEFORE the first booking is made.
     const int durationDays = endDate - startDate + 1;
+
+    // (v3.12.0) The license must outlast the LAST occurrence.
+    const int seriesEnd = starts.back() + durationDays - 1;
+    const LicenseState lic = checkLicense(customer->licenseExpiry(), seriesEnd);
+    if (lic != LicenseState::Valid && lic != LicenseState::NotRecorded)
+    {
+        errorOut = licenseRefusalText(*customer, seriesEnd);
+        audit("license.blocked", customer->username() + " " + carName);
+        return false;
+    }
+
     for (std::size_t i = 0; i < starts.size(); ++i)
     {
         const int end = starts[i] + durationDays - 1;
@@ -802,8 +822,149 @@ bool RentalManager::renewRental(const std::string &carName, int extraDays, std::
         return false;
     }
 
+    // (v3.12.0) The extension must also stay inside the license.
+    const int extendedEnd = current->endDate() + extraDays;
+    const LicenseState lic = checkLicense(customer->licenseExpiry(), extendedEnd);
+    if (lic != LicenseState::Valid && lic != LicenseState::NotRecorded)
+    {
+        errorOut = licenseRefusalText(*customer, extendedEnd);
+        audit("license.blocked", customer->username() + " " + carName);
+        return false;
+    }
+
     // FIX: the original printed "extended" but never touched the dates.
     current->extendEndDate(extraDays);
+    return true;
+}
+
+/* ============================================================
+ *  Compliance & fleet service (v3.12.0)
+ * ============================================================ */
+
+LicenseState RentalManager::checkLicense(int expirySerial, int endDate)
+{
+    if (expirySerial <= 0)
+        return LicenseState::NotRecorded;
+    if (expirySerial < endDate)
+        return LicenseState::ExpiresDuringRental;
+    return LicenseState::Valid;
+}
+
+std::string RentalManager::licenseRefusalText(const Customer &customer, int endDate)
+{
+    const int expiry = customer.licenseExpiry();
+    if (expiry >= Date::todaySerial())
+        return "Booking refused: license expires on " + Date::toISO(expiry) +
+               ", before the planned return on " + Date::toISO(endDate) + ".";
+    return "Booking refused: license expired on " + Date::toISO(expiry) + ".";
+}
+
+bool RentalManager::setCustomerLicenseExpiry(const std::string &username, int expirySerial,
+                                             std::string &errorOut)
+{
+    if (!permitted(Permission::MANAGE_USERS, "license.record"))
+    {
+        errorOut = "Only managers can record license expiries.";
+        return false;
+    }
+    User *const *slot = userIndex_.find(username);
+    if (!slot || (*slot)->role() != "Customer")
+    {
+        errorOut = "No such customer.";
+        return false;
+    }
+    static_cast<Customer *>(*slot)->setLicenseExpiry(expirySerial);
+    audit("license.recorded", username + " " + Date::toISO(expirySerial));
+    return true;
+}
+
+std::vector<const Customer *> RentalManager::customersWithExpiringLicenses(int today,
+                                                                           int horizonDays) const
+{
+    std::vector<const Customer *> out;
+    forEachCustomerSorted(
+        [&](const Customer *c)
+        {
+            const int expiry = c->licenseExpiry();
+            if (expiry > 0 && expiry <= today + horizonDays)
+                out.push_back(c);
+        });
+    std::stable_sort(out.begin(), out.end(), [](const Customer *a, const Customer *b)
+                     { return a->licenseExpiry() < b->licenseExpiry(); });
+    return out;
+}
+
+bool RentalManager::recordOdometer(const std::string &carName, int km, bool markServiced,
+                                   std::string &errorOut)
+{
+    if (!permitted(Permission::SEND_MAINTENANCE, "service.odometer"))
+    {
+        errorOut = "Only staff and managers can record odometer readings.";
+        return false;
+    }
+    Car *car = searchCar(carName);
+    if (!car)
+    {
+        errorOut = "Car not found.";
+        return false;
+    }
+    if (!car->recordOdometer(km))
+    {
+        errorOut =
+            "Odometer cannot go backwards (current: " + std::to_string(car->odometerKm()) + " km).";
+        return false;
+    }
+    if (markServiced)
+        car->markServiced();
+    audit(markServiced ? "service.done" : "service.odometer",
+          carName + " " + std::to_string(km) + " km");
+    return true;
+}
+
+std::vector<Car *> RentalManager::serviceDueFleet() const
+{
+    std::vector<Car *> out;
+    forEachCar(
+        [&](Car *car)
+        {
+            if (car->odometerKm() > 0)
+                out.push_back(car);
+        });
+    std::sort(out.begin(), out.end(),
+              [](const Car *a, const Car *b) { return a->kmToService() < b->kmToService(); });
+    return out;
+}
+
+bool RentalManager::backupDataFiles(const std::string &dataDir, const std::string &backupDir,
+                                    std::string &errorOut) const
+{
+    std::error_code ec;
+    std::filesystem::create_directories(backupDir, ec);
+    if (ec)
+    {
+        errorOut = "Cannot create " + backupDir + ": " + ec.message();
+        return false;
+    }
+    static const char *const files[] = {"users.csv",     "cars.csv",           "reservations.csv",
+                                        "audit_log.csv", "rental_history.csv", "waitlist.csv"};
+    int copied = 0;
+    for (const char *name : files)
+    {
+        const std::filesystem::path from = std::filesystem::path(dataDir) / name;
+        if (!std::filesystem::exists(from))
+            continue;
+        std::error_code copyEc;
+        std::filesystem::copy_file(from, std::filesystem::path(backupDir) / name,
+                                   std::filesystem::copy_options::overwrite_existing, copyEc);
+        if (!copyEc)
+            ++copied;
+    }
+    if (copied == 0)
+    {
+        errorOut = "No data files found in " + dataDir + ".";
+        return false;
+    }
+    audit("data.backup", backupDir + " (" + std::to_string(copied) + " files)");
     return true;
 }
 
@@ -1505,12 +1666,13 @@ bool RentalManager::saveData(const std::string &dataDir) const
         if (!file)
             return false;
         file << "username,salt,hash,role,blocked,failedLogins,balance"
-                ",loyaltyPoints,lifetimePoints,completedRentals\n";
+                ",loyaltyPoints,lifetimePoints,completedRentals,licenseExpiry\n";
         userIndex_.forEach(
             [&](const std::string &, User *u)
             {
                 double balance = 0.0;
                 int points = 0, lifetime = 0, rentals = 0;
+                std::string licenseIso;
                 if (u->role() == "Customer")
                 {
                     const Customer *c = static_cast<const Customer *>(u);
@@ -1518,11 +1680,13 @@ bool RentalManager::saveData(const std::string &dataDir) const
                     points = c->loyaltyPoints();
                     lifetime = c->lifetimePoints();
                     rentals = c->completedRentals();
+                    if (c->licenseExpiry() > 0)
+                        licenseIso = Date::toISO(c->licenseExpiry());
                 }
                 file << u->username() << ',' << u->salt() << ',' << u->passwordHash() << ','
                      << u->role() << ',' << (u->isBlocked() ? 1 : 0) << ',' << u->failedLogins()
-                     << ',' << balance << ',' << points << ',' << lifetime << ',' << rentals
-                     << '\n';
+                     << ',' << balance << ',' << points << ',' << lifetime << ',' << rentals << ','
+                     << licenseIso << '\n';
             });
     }
 
@@ -1531,7 +1695,8 @@ bool RentalManager::saveData(const std::string &dataDir) const
         std::ofstream file(dataDir + "/cars.csv");
         if (!file)
             return false;
-        file << "name,brand,pricePerDay,status,income,maintenanceCost\n";
+        file << "name,brand,pricePerDay,status,income,maintenanceCost"
+                ",odometerKm,serviceIntervalKm,lastServiceKm\n";
         carOrder_.forEach(
             [&](const std::string &name)
             {
@@ -1541,7 +1706,8 @@ bool RentalManager::saveData(const std::string &dataDir) const
                 Car *c = *slot;
                 file << c->name() << ',' << c->brand() << ',' << c->pricePerDay() << ','
                      << static_cast<int>(c->status()) << ',' << c->totalIncome() << ','
-                     << c->maintenanceCost() << '\n';
+                     << c->maintenanceCost() << ',' << c->odometerKm() << ','
+                     << c->serviceIntervalKm() << ',' << c->lastServiceKm() << '\n';
             });
     }
 
@@ -1619,7 +1785,7 @@ bool RentalManager::loadData(const std::string &dataDir)
                 continue;
             std::stringstream ss(line);
             std::string username, salt, hash, role, blockedStr, failedStr, balanceStr, pointsStr,
-                lifetimeStr, rentalsStr;
+                lifetimeStr, rentalsStr, licenseStr;
             std::getline(ss, username, ',');
             std::getline(ss, salt, ',');
             std::getline(ss, hash, ',');
@@ -1632,6 +1798,9 @@ bool RentalManager::loadData(const std::string &dataDir)
             std::getline(ss, pointsStr, ',');
             std::getline(ss, lifetimeStr, ',');
             std::getline(ss, rentalsStr, ',');
+            // License expiry since v3.12.0 - absent on legacy rows,
+            // which stay unchecked (expiry serial 0).
+            std::getline(ss, licenseStr, ',');
 
             auto toIntOr = [](const std::string &text, int fallback)
             {
@@ -1652,6 +1821,10 @@ bool RentalManager::loadData(const std::string &dataDir)
                 c->setBalance(std::stod(balanceStr));
                 c->restoreLoyalty(toIntOr(pointsStr, 0), toIntOr(lifetimeStr, 0),
                                   toIntOr(rentalsStr, 0));
+                int expirySerial = 0;
+                if (!licenseStr.empty())
+                    Date::parseISO(licenseStr, expirySerial);
+                c->setLicenseExpiry(expirySerial);
                 user = c;
             }
             else if (role == "Staff")
@@ -1686,11 +1859,30 @@ bool RentalManager::loadData(const std::string &dataDir)
             std::getline(ss, statusStr, ',');
             std::getline(ss, incomeStr, ',');
             std::getline(ss, maintStr, ',');
+            // Service columns since v3.12.0 - legacy rows default to
+            // 0 km / 10000 km / never serviced.
+            std::string odometerStr, intervalStr, lastServiceStr;
+            std::getline(ss, odometerStr, ',');
+            std::getline(ss, intervalStr, ',');
+            std::getline(ss, lastServiceStr, ',');
+            auto toIntOr = [](const std::string &text, int fallback)
+            {
+                try
+                {
+                    return text.empty() ? fallback : std::stoi(text);
+                }
+                catch (...)
+                {
+                    return fallback;
+                }
+            };
 
             Car *car = new Car(name, brand, std::stod(priceStr));
             car->setStatus(static_cast<CarStatus>(std::stoi(statusStr)));
             car->addIncome(std::stod(incomeStr));
             car->addMaintenanceCost(std::stod(maintStr));
+            car->restoreService(toIntOr(odometerStr, 0), toIntOr(intervalStr, 10000),
+                                toIntOr(lastServiceStr, 0));
             carIndex_.insert(name, car);
             carOrder_.pushBack(name);
         }

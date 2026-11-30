@@ -33,11 +33,10 @@ struct AuditEntry
 
 class AuditLog
 {
-public:
+  public:
     /// Append one entry (newest goes to the tail).
-    void record(const std::string &date, const std::string &actor,
-                const std::string &action, const std::string &detail,
-                bool allowed)
+    void record(const std::string &date, const std::string &actor, const std::string &action,
+                const std::string &detail, bool allowed)
     {
         entries_.pushBack(AuditEntry{date, actor, action, detail, allowed});
     }
@@ -66,7 +65,7 @@ public:
     /// RFC-4180 field quoting (exposed for unit tests).
     static std::string escapeField(const std::string &raw);
 
-private:
+  private:
     DoublyLinkedList<AuditEntry> entries_; // chronological, back = newest
 };
 

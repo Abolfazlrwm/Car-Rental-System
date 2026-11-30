@@ -70,8 +70,7 @@ struct Response
 };
 
 /// The pure router: every GET endpoint, no sockets involved.
-Response routeGet(RentalManager &manager, const std::string &path,
-                  const std::string &query);
+Response routeGet(RentalManager &manager, const std::string &path, const std::string &query);
 
 /// Serialise a Response as a full HTTP/1.1 reply.
 std::string httpResponse(const Response &response);

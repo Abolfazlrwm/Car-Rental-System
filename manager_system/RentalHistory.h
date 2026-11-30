@@ -31,27 +31,27 @@ struct RentalRecord
 {
     std::string carName;
     std::string customer;
-    std::string startISO;     // booked pickup, "YYYY-MM-DD"
-    std::string endISO;       // booked return, "YYYY-MM-DD"
-    std::string returnISO;    // ACTUAL return day — the month bucket
-    double base = 0.0;        // duration x daily rate
-    double discount = 0.0;    // amount taken off the base (v3.0.0 rates)
-    double penalty = 0.0;     // late fees, never discounted
-    double total = 0.0;       // base - discount + penalty
+    std::string startISO;  // booked pickup, "YYYY-MM-DD"
+    std::string endISO;    // booked return, "YYYY-MM-DD"
+    std::string returnISO; // ACTUAL return day — the month bucket
+    double base = 0.0;     // duration x daily rate
+    double discount = 0.0; // amount taken off the base (v3.0.0 rates)
+    double penalty = 0.0;  // late fees, never discounted
+    double total = 0.0;    // base - discount + penalty
 
     RentalRecord() = default;
-    RentalRecord(std::string car, std::string customerName,
-                 std::string start, std::string end, std::string ret,
-                 double b, double d, double p, double t)
-        : carName(std::move(car)), customer(std::move(customerName)),
-          startISO(std::move(start)), endISO(std::move(end)),
-          returnISO(std::move(ret)), base(b), discount(d), penalty(p),
-          total(t) {}
+    RentalRecord(std::string car, std::string customerName, std::string start, std::string end,
+                 std::string ret, double b, double d, double p, double t)
+        : carName(std::move(car)), customer(std::move(customerName)), startISO(std::move(start)),
+          endISO(std::move(end)), returnISO(std::move(ret)), base(b), discount(d), penalty(p),
+          total(t)
+    {
+    }
 };
 
 class RentalHistory
 {
-public:
+  public:
     /// Append one completed rental (append-only: no update, no erase).
     void add(const RentalRecord &record) { records_.push_back(record); }
 
@@ -62,8 +62,7 @@ public:
     bool empty() const { return records_.empty(); }
 
     /// Visit every record in completion order (oldest first).
-    void forEach(
-        const std::function<void(const RentalRecord &)> &fn) const
+    void forEach(const std::function<void(const RentalRecord &)> &fn) const
     {
         for (const RentalRecord &r : records_)
             fn(r);
@@ -79,7 +78,7 @@ public:
     /// are dropped instead of crashing the loader.
     bool loadCSV(const std::string &path);
 
-private:
+  private:
     std::vector<RentalRecord> records_; // oldest first
 };
 

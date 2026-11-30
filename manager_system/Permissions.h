@@ -10,7 +10,7 @@
  * ============================================================
  *  Before v2.5.0 the CLI menus were the ONLY guard between a
  *  role and a privileged operation. The matrix below makes the
-  *  rules explicit and lets the RentalManager facade re-check
+ *  rules explicit and lets the RentalManager facade re-check
  *  them on every manager-exclusive call, so a future client
  *  (GUI, script, API) inherits the same policy for free.
  *
@@ -57,9 +57,9 @@ inline const char *permissionName(Permission p)
 inline std::vector<Permission> rolePermissions(const std::string &role)
 {
     if (role == "Manager")
-        return {Permission::MANAGE_USERS,       Permission::EXPORT_REPORTS,
-                Permission::VIEW_ANALYTICS,     Permission::VIEW_AUDIT_LOG,
-                Permission::HANDLE_DELIVERIES,  Permission::PROCESS_RETURNS,
+        return {Permission::MANAGE_USERS,      Permission::EXPORT_REPORTS,
+                Permission::VIEW_ANALYTICS,    Permission::VIEW_AUDIT_LOG,
+                Permission::HANDLE_DELIVERIES, Permission::PROCESS_RETURNS,
                 Permission::SEND_MAINTENANCE};
     if (role == "Staff")
         return {Permission::HANDLE_DELIVERIES, Permission::PROCESS_RETURNS,

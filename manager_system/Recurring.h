@@ -33,9 +33,9 @@
 
 enum class RecurrencePlan
 {
-    Weekly,    // every 7 days
-    Biweekly,  // every 14 days
-    Monthly    // one calendar month later (clamped day-of-month)
+    Weekly,   // every 7 days
+    Biweekly, // every 14 days
+    Monthly   // one calendar month later (clamped day-of-month)
 };
 
 /// Human-readable plan name (CLI screens, audit details, tests).
@@ -85,8 +85,7 @@ constexpr int MIN_SERIES_OCCURRENCES = 2;
 /// pickup from the FIRST start (one calendar month per index), so a
 /// Jan-31 anchor lands on Feb-28, Mar-31, Apr-30... — the day of
 /// month stays anchored, it is never re-based onto the clamped day.
-inline int occurrenceStart(RecurrencePlan plan, int firstStart,
-                           int occurrenceIndex)
+inline int occurrenceStart(RecurrencePlan plan, int firstStart, int occurrenceIndex)
 {
     switch (plan)
     {
@@ -111,12 +110,10 @@ inline int occurrenceStart(RecurrencePlan plan, int firstStart,
  *  On success, `startsOut` holds exactly `occurrences` ascending
  *  pickup days and consecutive ranges never overlap.
  */
-inline bool buildSeriesStarts(RecurrencePlan plan, int firstStart,
-                              int durationDays, int occurrences,
-                              std::vector<int> &startsOut)
+inline bool buildSeriesStarts(RecurrencePlan plan, int firstStart, int durationDays,
+                              int occurrences, std::vector<int> &startsOut)
 {
-    if (occurrences < MIN_SERIES_OCCURRENCES ||
-        occurrences > MAX_SERIES_OCCURRENCES)
+    if (occurrences < MIN_SERIES_OCCURRENCES || occurrences > MAX_SERIES_OCCURRENCES)
         return false;
     if (firstStart < Date::MIN_SERIAL || durationDays < 1)
         return false;
@@ -128,8 +125,7 @@ inline bool buildSeriesStarts(RecurrencePlan plan, int firstStart,
         const int start = occurrenceStart(plan, firstStart, i);
         if (start < Date::MIN_SERIAL)
             return false;
-        if (i > 0 && start <= starts[static_cast<std::size_t>(i - 1)] +
-                                 durationDays - 1)
+        if (i > 0 && start <= starts[static_cast<std::size_t>(i - 1)] + durationDays - 1)
             return false; // self-overlap: previous rental is still out
         starts.push_back(start);
     }
@@ -153,9 +149,9 @@ struct PickupReminder
 {
     std::string carName;
     int reservationId = 0;
-    int seriesId = 0;   // 0 = one-off booking
-    int start = 0;      // pickup day (serial)
-    int daysAway = 0;   // start - today (0 = picks up today)
+    int seriesId = 0; // 0 = one-off booking
+    int start = 0;    // pickup day (serial)
+    int daysAway = 0; // start - today (0 = picks up today)
 };
 
 /// True when a pickup belongs on the reminder screen: it has not

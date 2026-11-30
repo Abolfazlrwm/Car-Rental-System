@@ -18,6 +18,7 @@
 
 #include <cstdio>
 #include <cstdlib> // NO_COLOR environment variable
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -50,7 +51,7 @@
 #include "manager_system/RestServer.h"
 
 /* Program version, reported by --version / --help. */
-static const char *APP_VERSION = "3.11.0";
+static const char *APP_VERSION = "3.12.0";
 
 /* ============================================================
  *  Terminal colors (no-ops when stdout is piped)
@@ -1432,11 +1433,13 @@ static void managerMenu(RentalManager &system, bool &running)
         "staff account\n 14. Save data to disk\n 15. Save & logout\n 16. Exit program\n 17. "
         "Monthly report (revenue & bookings)\n 18. Save monthly report as PNG\n"
         " 19. Save loyalty overview as PNG\n 20. Save analytics dashboard as "
-        "PNG\n 21. Save all three reports as one PDF\n")
+        "PNG\n 21. Save all three reports as one PDF\n"
+        " 22. Driving licenses (review & record)\n 23. Fleet service (odometer & status)\n"
+        " 24. Back up data files now\n")
 
         ;
 
-    switch (readMenuChoice(L("  Choice: "), 1, 21))
+    switch (readMenuChoice(L("  Choice: "), 1, 24))
     {
     case 1:
     {
@@ -1682,6 +1685,93 @@ static void managerMenu(RentalManager &system, bool &running)
         }
         else
             std::cout << red(L("  Could not write ") + path + ": " + error + "\n");
+        break;
+    }
+    case 22:
+    {
+        // (v3.12.0) License compliance: review, then record.
+        const int today = Date::todaySerial();
+        const std::vector<const Customer *> expiring =
+            system.customersWithExpiringLicenses(today, 30);
+        std::cout << L("\n  Driving licenses - expired or expiring within 30 days:\n");
+        if (expiring.empty())
+            std::cout << L("    none.\n");
+        for (const Customer *c : expiring)
+        {
+            std::cout << "    " << std::left << std::setw(16) << c->username()
+                      << Date::toISO(c->licenseExpiry()) << "  ";
+            if (c->licenseExpiry() < today)
+                std::cout << red(L("EXPIRED"));
+            else
+                std::cout << L("expires in ") << c->licenseExpiry() - today << L(" day(s)");
+            std::cout << "\n";
+        }
+        std::string username;
+        if (!readLine(L("  Record/update expiry for username (blank = done): "), username) ||
+            username.empty())
+            break;
+        std::string iso;
+        int expirySerial = 0;
+        if (!readToken(L("  Expiry date (YYYY-MM-DD): "), iso) ||
+            !Date::parseISO(iso, expirySerial))
+        {
+            std::cout << red(L("  Not a valid date.\n"));
+            break;
+        }
+        std::string error;
+        if (!system.setCustomerLicenseExpiry(username, expirySerial, error))
+            std::cout << red(L("  ") + error + "\n");
+        else
+            std::cout << green(L("  License expiry recorded for ") + username + "\n");
+        break;
+    }
+    case 23:
+    {
+        // (v3.12.0) Odometer & service-interval tracking.
+        const std::vector<Car *> fleet = system.serviceDueFleet();
+        std::cout << L("\n  Fleet service status - most urgent first:\n");
+        if (fleet.empty())
+            std::cout << L("    no odometer readings recorded yet.\n");
+        for (const Car *car : fleet)
+        {
+            std::cout << "    " << std::left << std::setw(16) << car->name() << std::right
+                      << std::setw(8) << car->odometerKm() << " km  ";
+            if (car->serviceOverdue())
+                std::cout << red(L("OVERDUE by ") + std::to_string(-car->kmToService()) + L(" km"));
+            else
+                std::cout << L("due in ") << car->kmToService() << L(" km");
+            std::cout << "\n";
+        }
+        std::string name;
+        if (!readLine(L("  Car name to update (blank = done): "), name) || name.empty())
+            break;
+        int km;
+        if (!readInt(L("  New odometer reading (km): "), km))
+            break;
+        std::string yn;
+        bool serviced = false;
+        if (readToken(L("  Mark serviced now? (y/n): "), yn))
+            serviced = (yn == "y" || yn == "Y" || yn == "yes");
+        std::string error;
+        if (!system.recordOdometer(name, km, serviced, error))
+            std::cout << red(L("  ") + error + "\n");
+        else
+            std::cout << green(serviced ? L("  Service recorded.\n") : L("  Odometer updated.\n"));
+        break;
+    }
+    case 24:
+    {
+        // (v3.12.0) One-command safety copy of every data file.
+        std::time_t now = std::time(nullptr);
+        std::tm tm = *std::localtime(&now);
+        char stamp[32];
+        std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
+        const std::string dir = std::string("data/backups/") + stamp;
+        std::string error;
+        if (system.backupDataFiles("data", dir, error))
+            std::cout << green(L("  Backup written to ") + dir + "\n");
+        else
+            std::cout << red(L("  ") + error + "\n");
         break;
     }
     default:

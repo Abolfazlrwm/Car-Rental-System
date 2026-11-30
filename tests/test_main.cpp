@@ -4039,6 +4039,140 @@ static void testRest()
     CHECK(rest::routeGet(m, "/reports/logo.png", "").status == 404);
 }
 
+/* ============================================================
+ *  v3.12.0 — license compliance, fleet service, backups
+ * ============================================================ */
+static void test_compliance_and_service()
+{
+    RentalManager m;
+    CHECK(m.registerCustomer("noor", "pass1234"));
+    CHECK(m.addCar(new Car("TestCar", "Test", 10.0)));
+    CHECK(m.addCar(new Car("Van", "V", 20.0)));
+
+    int start = 0, mid = 0, end = 0, eMidRental = 0, ePast = 0, eValid = 0, eLong = 0;
+    CHECK(Date::parseISO("2027-01-10", start));
+    CHECK(Date::parseISO("2027-01-15", mid));
+    CHECK(Date::parseISO("2027-01-20", end));
+    CHECK(Date::parseISO("2027-01-12", eMidRental));
+    CHECK(Date::parseISO("2026-01-01", ePast));
+    CHECK(Date::parseISO("2027-02-01", eValid));
+    CHECK(Date::parseISO("2027-03-01", eLong));
+
+    /* pure license check */
+    CHECK(RentalManager::checkLicense(0, end) == LicenseState::NotRecorded);
+    CHECK(RentalManager::checkLicense(eValid, mid) == LicenseState::Valid);
+    CHECK(RentalManager::checkLicense(eMidRental, end) == LicenseState::ExpiresDuringRental);
+
+    /* no recorded expiry: legacy behaviour, booking allowed */
+    std::string err;
+    CHECK(m.login("noor", "pass1234"));
+    CHECK(m.makeReservation("TestCar", start, mid, err));
+
+    /* hand the car over so the renewal path is live (programmatic
+     * front-desk action: permitted() passes without a session) */
+    m.logout();
+    CHECK(m.deliverCar("TestCar", err));
+
+    /* renewal beyond a recorded expiry is refused */
+    m.logout();
+    CHECK(m.setCustomerLicenseExpiry("noor", eMidRental, err));
+    CHECK(m.login("noor", "pass1234"));
+    CHECK(!m.renewRental("TestCar", 30, err));
+    CHECK(err.find("expires on") != std::string::npos);
+    m.logout();
+    CHECK(m.setCustomerLicenseExpiry("noor", eLong, err));
+    CHECK(m.login("noor", "pass1234"));
+    CHECK(m.renewRental("TestCar", 30, err));
+
+    /* an expired license refuses NEW bookings */
+    m.logout();
+    CHECK(m.setCustomerLicenseExpiry("noor", ePast, err));
+    CHECK(m.login("noor", "pass1234"));
+    CHECK(!m.makeReservation("Van", start, mid, err));
+    CHECK(err.find("expired on") != std::string::npos);
+
+    /* the recurring gate covers the LAST occurrence of a series */
+    {
+        int seriesId = 0;
+        CHECK(!m.makeRecurringReservation("Van", start, mid, RecurrencePlan::Weekly, 2, seriesId,
+                                          err));
+        CHECK(err.find("refused") != std::string::npos);
+    }
+
+    /* expiry review list: soonest first, horizon filter */
+    m.logout();
+    CHECK(m.registerCustomer("parisa", "pass1234"));
+    CHECK(m.registerCustomer("kia", "pass1234"));
+    CHECK(m.setCustomerLicenseExpiry("parisa", ePast, err));
+    CHECK(m.setCustomerLicenseExpiry("noor", eLong, err));
+    const int today = Date::todaySerial();
+    CHECK(m.setCustomerLicenseExpiry("kia", today + 10, err));
+    const std::vector<const Customer *> expiring = m.customersWithExpiringLicenses(today, 30);
+    CHECK_EQ(expiring.size(), std::size_t{2});
+    CHECK(expiring.front()->username() == "parisa");
+    CHECK(expiring.back()->username() == "kia");
+
+    /* odometer & service interval */
+    err.clear();
+    CHECK(m.recordOdometer("Van", 500, false, err));
+    CHECK(!m.recordOdometer("Van", 100, false, err));
+    CHECK(err.find("backwards") != std::string::npos);
+    CHECK(m.recordOdometer("Van", 12000, false, err));
+    CHECK(m.searchCar("Van")->serviceOverdue());
+    CHECK_EQ(m.searchCar("Van")->kmToService(), -2000);
+    CHECK_EQ(m.serviceDueFleet().size(), std::size_t{1});
+    CHECK(m.serviceDueFleet().front()->name() == "Van");
+    CHECK(m.recordOdometer("Van", 12500, true, err));
+    CHECK(!m.searchCar("Van")->serviceOverdue());
+    CHECK_EQ(m.searchCar("Van")->kmToService(), 10000);
+
+    /* CSV round-trip keeps the new fields */
+    const std::string dir = "test_312_data";
+    CHECK(m.saveData(dir));
+    RentalManager m2;
+    CHECK(m2.loadData(dir));
+    CHECK_EQ(m2.searchCar("Van")->odometerKm(), 12500);
+    CHECK_EQ(m2.searchCar("Van")->lastServiceKm(), 12500);
+    CHECK_EQ(m2.customersWithExpiringLicenses(0, 100000000).size(), std::size_t{3});
+
+    /* legacy rows (pre-3.12.0) load with unchecked defaults */
+    const std::string legacy = "test_312_legacy";
+    std::filesystem::create_directories(legacy);
+    {
+        std::ofstream u(legacy + "/users.csv");
+        u << "username,salt,hash,role,blocked,failedLogins,balance"
+             ",loyaltyPoints,lifetimePoints,completedRentals\n";
+        u << "legacy,aa,bb,Customer,0,0,0,0,0,0\n";
+        std::ofstream c(legacy + "/cars.csv");
+        c << "name,brand,pricePerDay,status,income,maintenanceCost\n";
+        c << "OldCar,OldBrand,9.5,0,0,0\n";
+    }
+    RentalManager m3;
+    CHECK(m3.loadData(legacy));
+    CHECK(m3.userExists("legacy"));
+    CHECK_EQ(m3.searchCar("OldCar")->odometerKm(), 0);
+    CHECK_EQ(m3.searchCar("OldCar")->serviceIntervalKm(), 10000);
+    CHECK(m3.registerCustomer("fresh", "pass1234"));
+    CHECK(m3.login("fresh", "pass1234"));
+    CHECK(m3.makeReservation("OldCar", start, mid, err));
+
+    /* backups */
+    std::string bdir = dir + "/backup_fixed";
+    CHECK(m.backupDataFiles(dir, bdir, err));
+    CHECK(std::filesystem::exists(bdir + "/users.csv"));
+    CHECK(std::filesystem::exists(bdir + "/waitlist.csv"));
+    CHECK(std::filesystem::file_size(bdir + "/users.csv") ==
+          std::filesystem::file_size(dir + "/users.csv"));
+    RentalManager m4;
+    CHECK(!m4.backupDataFiles("test_312_empty", "test_312_empty_bk", err));
+    CHECK(!err.empty());
+
+    std::filesystem::remove_all(dir);
+    std::filesystem::remove_all(legacy);
+    std::filesystem::remove_all("test_312_empty_bk");
+    std::cout << "  license/service/backup flows verified\n";
+}
+
 int main()
 {
     std::cout << "==== Car Rental System — unit tests ====\n";
@@ -4095,6 +4229,8 @@ int main()
     runSuite("Png: encoder & report raster", testPng);
     runSuite("Pdf: consolidated report", testPdf);
     runSuite("Rest: router & serialisation", testRest);
+
+    test_compliance_and_service();
 
     std::cout << "\n" << g_checks << " checks, " << g_failures << " failure(s)\n";
     if (g_failures == 0)

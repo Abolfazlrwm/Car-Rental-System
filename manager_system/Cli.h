@@ -86,8 +86,7 @@ inline Options parse(int argc, char *argv[])
             else if (i + 1 < argc)
             {
                 const std::string next = argv[i + 1];
-                if (!next.empty() &&
-                    next.find_first_not_of("0123456789") == std::string::npos)
+                if (!next.empty() && next.find_first_not_of("0123456789") == std::string::npos)
                 {
                     value = next;
                     ++i;

@@ -31,7 +31,7 @@
  */
 class User
 {
-public:
+  public:
     User(const std::string &username, const std::string &role);
     virtual ~User() = default;
 
@@ -51,8 +51,7 @@ public:
     /// Deterministic derivation used for stored credentials:
     /// PBKDF2-HMAC-SHA256(password, salt), hex encoded. Static so the CSV
     /// fixture tests can build rows exactly the way setPassword does.
-    static std::string deriveHash(const std::string &salt,
-                                  const std::string &plainPassword);
+    static std::string deriveHash(const std::string &salt, const std::string &plainPassword);
 
     /// Test hook: lower the PBKDF2 iteration count so the suite's many
     /// login attempts stay fast under the sanitizers. Clamped to
@@ -68,8 +67,8 @@ public:
     std::string passwordHash() const { return passwordHash_; }
 
     /// Rebuild internal state from a saved users.csv row.
-    void restoreCredentials(const std::string &salt, const std::string &hash,
-                            bool blocked, int failedLogins)
+    void restoreCredentials(const std::string &salt, const std::string &hash, bool blocked,
+                            int failedLogins)
     {
         salt_ = salt;
         passwordHash_ = hash;
@@ -98,7 +97,7 @@ public:
     /// Serialized form used by data/users.csv.
     virtual std::string serializeExtra() const { return ""; }
 
-protected:
+  protected:
     std::string username_;
     std::string role_;
     std::string salt_;
@@ -109,10 +108,10 @@ protected:
 
 class Customer : public User
 {
-public:
+  public:
     Customer(const std::string &username)
-        : User(username, "Customer"), balance_(0.0), loyaltyPoints_(0),
-          lifetimePoints_(0), completedRentals_(0)
+        : User(username, "Customer"), balance_(0.0), loyaltyPoints_(0), lifetimePoints_(0),
+          completedRentals_(0)
     {
     }
 
@@ -170,25 +169,36 @@ public:
         completedRentals_ = completedRentals;
     }
 
+    /* ---------------- Driving license (v3.12.0) ----------------
+     *  Expiry as a date serial; 0 = never recorded. A RECORDED
+     *  expiry is enforced at booking time (expired, or expiring
+     *  before the planned return, refuses the booking). Customers
+     *  without a recorded expiry keep the legacy, unchecked
+     *  behaviour - old data files keep working unchanged.
+     */
+    int licenseExpiry() const { return licenseExpiry_; }
+    void setLicenseExpiry(int serial) { licenseExpiry_ = serial; }
+
     std::string serializeExtra() const override;
 
-private:
+  private:
     double balance_;
     int loyaltyPoints_;
     int lifetimePoints_;
     int completedRentals_;
+    int licenseExpiry_ = 0;
 };
 
 class Staff : public User
 {
-public:
+  public:
     Staff(const std::string &username) : User(username, "Staff") {}
     std::string role() const override { return "Staff"; }
 };
 
 class Manager : public User
 {
-public:
+  public:
     Manager(const std::string &username) : User(username, "Manager") {}
     std::string role() const override { return "Manager"; }
 };

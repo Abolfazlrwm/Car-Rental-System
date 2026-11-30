@@ -30,7 +30,7 @@
  */
 class Date
 {
-public:
+  public:
     /// Earliest bookable day: 1970-01-01 (serial day 0).
     static const int MIN_SERIAL;
 
