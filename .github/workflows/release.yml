@@ -53,7 +53,7 @@ jobs:
           path: ${{ matrix.asset }}
 
   cross:
-    name: cross builds (Android ARM64 static + macOS Intel)
+    name: cross builds (Android ARM64/x86_64, Linux ARM64, macOS Intel, Windows ARM64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -110,14 +110,38 @@ jobs:
           file car_rental | grep -q "Mach-O 64-bit x86_64"
           tar czf car_rental-macos-x64.tar.gz car_rental
 
+      # Intel Android devices and emulators: the same static musl
+      # recipe as ARM64, packaged with its own Termux note. Built
+      # under a distinct name so the ARM64 binary above stays intact.
+      - name: Android / Termux — static x86_64
+        run: |
+          zig c++ -target x86_64-linux-musl -O2 -std=c++17 -s \
+            mainApp.cpp manager_system/*.cpp -o car_rental_x86_64
+          file car_rental_x86_64 | grep -q "x86-64"
+          file car_rental_x86_64 | grep -q "statically linked"
+          cp README.md README-Termux-x86.txt
+          tar czf car_rental-android-x86_64.tar.gz car_rental_x86_64 README-Termux-x86.txt
+
+      # Windows-on-ARM laptops run plain x64 binaries under emulation,
+      # but a native aarch64 Windows build needs no emulation at all.
+      - name: Windows ARM64 — COFF via zig
+        run: |
+          zig c++ -target aarch64-windows-gnu -O2 -std=c++17 -s \
+            mainApp.cpp manager_system/*.cpp -o car_rental_arm64.exe
+          file car_rental_arm64.exe | grep -q "PE32+ executable (console) Aarch64"
+          mkdir -p win-arm64 && cp car_rental_arm64.exe win-arm64/car_rental.exe
+          (cd win-arm64 && zip -q ../car_rental-windows-arm64.zip car_rental.exe)
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: cross-assets
           path: |
             car_rental-android-arm64.tar.gz
+            car_rental-android-x86_64.tar.gz
             car_rental-linux-arm64.tar.gz
             car_rental-macos-x64.tar.gz
+            car_rental-windows-arm64.zip
 
   wasm:
     name: browser bundle (WebAssembly)

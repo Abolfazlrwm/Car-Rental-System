@@ -42,13 +42,13 @@
 
 /* ---------------- Rate tables ---------------- */
 
-constexpr double LONG_RENTAL_DISCOUNT_3_PLUS  = 0.03;
-constexpr double LONG_RENTAL_DISCOUNT_7_PLUS  = 0.07;
+constexpr double LONG_RENTAL_DISCOUNT_3_PLUS = 0.03;
+constexpr double LONG_RENTAL_DISCOUNT_7_PLUS = 0.07;
 constexpr double LONG_RENTAL_DISCOUNT_14_PLUS = 0.12;
 constexpr double LONG_RENTAL_DISCOUNT_30_PLUS = 0.18;
 
-constexpr double TIER_DISCOUNT_SILVER   = 0.03;
-constexpr double TIER_DISCOUNT_GOLD     = 0.06;
+constexpr double TIER_DISCOUNT_SILVER = 0.03;
+constexpr double TIER_DISCOUNT_GOLD = 0.06;
 constexpr double TIER_DISCOUNT_PLATINUM = 0.10;
 
 /// Late-day multiplier — the v1.x penalty rule, now owned by the
@@ -94,25 +94,22 @@ inline double tierDiscount(LoyaltyTier tier)
  */
 struct PriceBreakdown
 {
-    double base = 0.0;          // days x pricePerDay
-    double durationRate = 0.0;  // 0..0.18 long-rental rate
-    double tierRate = 0.0;      // 0..0.10 rank rate
+    double base = 0.0;                      // days x pricePerDay
+    double durationRate = 0.0;              // 0..0.18 long-rental rate
+    double tierRate = 0.0;                  // 0..0.10 rank rate
     LoyaltyTier tier = LoyaltyTier::Bronze; // rank the invoice was priced at
-    double discount = 0.0;      // amount off the base
-    double penalty = 0.0;       // late fees, never discounted
-    double total = 0.0;         // base - discount + penalty
+    double discount = 0.0;                  // amount off the base
+    double penalty = 0.0;                   // late fees, never discounted
+    double total = 0.0;                     // base - discount + penalty
 
     /// 0..100, the stacked percentage actually taken off the base.
-    double effectiveRate() const
-    {
-        return base > 0.0 ? discount / base : 0.0;
-    }
+    double effectiveRate() const { return base > 0.0 ? discount / base : 0.0; }
 };
 
 /// Price one rental: `durationDays` booked days at `pricePerDay`,
 /// for a customer of rank `tier`, with `lateDays` late days.
-inline PriceBreakdown quoteRental(int durationDays, double pricePerDay,
-                                  LoyaltyTier tier, int lateDays = 0)
+inline PriceBreakdown quoteRental(int durationDays, double pricePerDay, LoyaltyTier tier,
+                                  int lateDays = 0)
 {
     PriceBreakdown q;
     if (durationDays < 1 || pricePerDay < 0.0)
@@ -124,8 +121,7 @@ inline PriceBreakdown quoteRental(int durationDays, double pricePerDay,
     q.tier = tier;
     const double effective = (1.0 - q.durationRate) * (1.0 - q.tierRate);
     q.discount = q.base * (1.0 - effective);
-    q.penalty = lateDays > 0 ? lateDays * pricePerDay * LATE_PENALTY_RATE
-                             : 0.0;
+    q.penalty = lateDays > 0 ? lateDays * pricePerDay * LATE_PENALTY_RATE : 0.0;
     q.total = q.base - q.discount + q.penalty;
     return q;
 }
@@ -140,19 +136,16 @@ inline std::string discountNote(const PriceBreakdown &q)
 
     std::ostringstream parts;
     if (q.durationRate > 0.0)
-        parts << static_cast<int>(q.durationRate * 100.0 + 0.5)
-              << "% long rental";
+        parts << static_cast<int>(q.durationRate * 100.0 + 0.5) << "% long rental";
     if (q.tierRate > 0.0)
     {
         if (!parts.str().empty())
             parts << ", ";
-        parts << static_cast<int>(q.tierRate * 100.0 + 0.5) << "% "
-              << toString(q.tier);
+        parts << static_cast<int>(q.tierRate * 100.0 + 0.5) << "% " << toString(q.tier);
     }
 
     std::ostringstream out;
-    out << std::fixed << std::setprecision(2) << q.discount << " off ("
-        << parts.str() << ")";
+    out << std::fixed << std::setprecision(2) << q.discount << " off (" << parts.str() << ")";
     return out.str();
 }
 

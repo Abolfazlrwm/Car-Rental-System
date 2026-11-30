@@ -25,9 +25,8 @@ class Car;
  */
 class WaitlistEntry
 {
-public:
-    WaitlistEntry(Customer *customer, Car *car, int joinOrder,
-                  int startDate, int endDate);
+  public:
+    WaitlistEntry(Customer *customer, Car *car, int joinOrder, int startDate, int endDate);
 
     Customer *customer() const { return customer_; }
     Car *car() const { return car_; }
@@ -41,7 +40,7 @@ public:
     /// True when `this` must be served before `other` (heap comparator).
     bool hasHigherPriorityThan(const WaitlistEntry *other) const;
 
-private:
+  private:
     Customer *customer_; // not owned (owned by the user table)
     Car *car_;           // not owned (owned by the car index)
     int joinOrder_;      // global arrival counter, FCFS tie-break

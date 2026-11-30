@@ -29,9 +29,8 @@ class Car;
  */
 class Reservation
 {
-public:
-    Reservation(Customer *customer, Car *car, int id,
-                int requestTime, int startDate, int endDate);
+  public:
+    Reservation(Customer *customer, Car *car, int id, int requestTime, int startDate, int endDate);
 
     int id() const { return id_; }
     int requestTime() const { return requestTime_; }
@@ -68,7 +67,7 @@ public:
         return aStart <= bEnd && aEnd >= bStart;
     }
 
-private:
+  private:
     Customer *customer_; // not owned (owned by the user table)
     Car *car_;           // not owned (owned by the car index)
     int id_;

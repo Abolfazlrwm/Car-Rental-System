@@ -1,10 +1,7 @@
-# 🚗 Car Rental Management System — C++17
+# Car Rental Management System — C++17
 
 [![CI](https://github.com/Abolfazlrwm/Car-Rental-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Abolfazlrwm/Car-Rental-System/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Abolfazlrwm/Car-Rental-System)](https://github.com/Abolfazlrwm/Car-Rental-System/releases)
-![C++](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-5%2C476%20checks-3AAFA9)
-![Coverage](https://img.shields.io/badge/coverage-92%25-6EB744)
 ![Memory](https://img.shields.io/badge/AddressSanitizer-leak--free-4C6EF5)
 ![License](https://img.shields.io/badge/license-MIT-64748B)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)
@@ -16,10 +13,13 @@ implemented from scratch, unit-tested, and documented; the application on
 top is a layered, leak-free C++17 console system with real password
 hashing, ISO calendar dates, double-booking prevention, late-return
 penalties, a waitlist that auto-books freed slots, a tiered loyalty
-program, an audited permission matrix and full CSV persistence.
+program, an audited permission matrix and full CSV persistence. The desk also
+enforces driving-license expiries at booking time, tracks fleet
+service intervals by odometer, and copies every data file into a
+timestamped backup with one command.
 
 > Originally written as a data-structures course project, then rebuilt
-> into a portfolio-grade repository. Release-by-release history lives in
+> and hardened release by release. Release-by-release history lives in
 > the [changelog](CHANGELOG.md); the full v1.0 → v2.0 rebuild story —
 > fixed segfaults, memory leaks, an income double-count and more — is
 > told in [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md).
@@ -27,7 +27,7 @@ program, an audited permission matrix and full CSV persistence.
 There is also a live landing page, deployed automatically on every push:
 **[abolfazlrwm.github.io/Car-Rental-System](https://abolfazlrwm.github.io/Car-Rental-System/)**
 
-![Car Rental System — GitHub Pages landing page: dark hero with the project stats](docs/landing.png)
+![Landing page: the project summary, screenshot and links](docs/landing.png)
 
 **Contents** — [Live demo](#-run-it-in-your-browser--live-demo) ·
 [Architecture](#-architecture) · [Features](#-features) ·
@@ -387,7 +387,7 @@ bytes are deterministic (no timestamps), so the suite pins them.
 shift — book → change a booking → deliver → late return with penalty →
 manager reports — with dates derived from today's clock, on a fresh
 in-memory fleet (`data/` is never read or written). No compiler? The
-browser demo's **▶ Auto-play demo** button runs the same walkthrough.
+browser demo's **Auto-play demo** button runs the same walkthrough.
 
 **Downloads:** prebuilt binaries on the
 [Releases](https://github.com/Abolfazlrwm/Car-Rental-System/releases)
@@ -395,8 +395,10 @@ page — `windows-x64.zip`, `linux-x64.tar.gz`, `linux-arm64.tar.gz`
 (static, also for Raspberry Pi-class boards), `macos-arm64.tar.gz`
 (Apple Silicon), `macos-x64.tar.gz` (Intel), a **fully static
 `android-arm64.tar.gz`** that runs directly on Android/Termux (no
-install step), plus `wasm-demo.zip` for offline browser use. No
-compiler needed anywhere.
+install step), the same kind of static `android-x86_64.tar.gz` for
+Intel Android devices and emulators, a `windows-arm64.zip` for
+Windows-on-ARM laptops, plus `wasm-demo.zip` for offline browser use.
+No compiler needed anywhere.
 
 ---
 

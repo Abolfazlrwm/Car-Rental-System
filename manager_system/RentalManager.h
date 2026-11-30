@@ -51,6 +51,16 @@ struct FleetStats
     std::string topEarner;
 };
 
+/// Result of the driving-license check applied to every new
+/// booking (v3.12.0). Customers without a recorded expiry are
+/// always allowed (NotRecorded) - legacy data keeps booking.
+enum class LicenseState
+{
+    NotRecorded,
+    Valid,
+    ExpiresDuringRental
+};
+
 /**
  * ============================================================
  *  RentalManager
@@ -83,7 +93,7 @@ struct FleetStats
  */
 class RentalManager
 {
-public:
+  public:
     RentalManager();
     ~RentalManager();
 
@@ -95,12 +105,10 @@ public:
 
     /// Self-registration is limited to Customer accounts. Returns false
     /// when the username is taken or the password is too short (< 4).
-    bool registerCustomer(const std::string &username,
-                          const std::string &password);
+    bool registerCustomer(const std::string &username, const std::string &password);
 
     /// Manager-only: create Staff or extra Manager accounts.
-    bool registerStaffAccount(const std::string &username,
-                              const std::string &password,
+    bool registerStaffAccount(const std::string &username, const std::string &password,
                               const std::string &role /* Staff | Manager */);
 
     /// Null-safe login (the original crashed here on unknown usernames).
@@ -132,8 +140,7 @@ public:
     /// Cars renting for minPrice..maxPrice per day (both inclusive),
     /// sorted by daily rate ascending — the customer's "what fits my
     /// budget" query.
-    std::vector<Car *> findCarsInPriceRange(double minPrice,
-                                            double maxPrice) const;
+    std::vector<Car *> findCarsInPriceRange(double minPrice, double maxPrice) const;
 
     std::size_t fleetSize() const { return carOrder_.size(); }
 
@@ -167,8 +174,8 @@ public:
     /// Double-booking-safe reservation for the logged-in customer.
     /// Returns false when the car is unknown, under maintenance, the
     /// range is invalid, or the dates overlap another booking.
-    bool makeReservation(const std::string &carName, int startDate,
-                         int endDate, std::string &errorOut);
+    bool makeReservation(const std::string &carName, int startDate, int endDate,
+                         std::string &errorOut);
 
     /// Book a RECURRING series (v3.0.0): `times` occurrences of the
     /// same car and duration, pickups spaced by `plan` (weekly /
@@ -178,9 +185,9 @@ public:
     /// errorOut says why. On success `seriesIdOut` carries the series
     /// tag every occurrence shares (also stamped on the audit trail),
     /// so the customer can cancel the rest in one action.
-    bool makeRecurringReservation(const std::string &carName, int startDate,
-                                  int endDate, RecurrencePlan plan, int times,
-                                  int &seriesIdOut, std::string &errorOut);
+    bool makeRecurringReservation(const std::string &carName, int startDate, int endDate,
+                                  RecurrencePlan plan, int times, int &seriesIdOut,
+                                  std::string &errorOut);
 
     /// Cancel every still-queued booking the LOGGED-IN customer holds
     /// in series `seriesId`, across the whole fleet (v3.0.0). An
@@ -198,8 +205,7 @@ public:
     /// material of the reminder screens. The booking that is out
     /// right now (delivered, not yet returned) never reminds; its
     /// later series occurrences do. Non-customers hold no pickups.
-    std::vector<PickupReminder> upcomingPickups(int horizonDays,
-                                                int today) const;
+    std::vector<PickupReminder> upcomingPickups(int horizonDays, int today) const;
 
     /// (v3.2.0) Move one of the logged-in customer's still-queued
     /// bookings to a new window: the booking is lifted out of the
@@ -210,8 +216,7 @@ public:
     /// cannot move — it was already handed over. The id and the
     /// arrival order stay, only the dates change, and the move is
     /// stamped on the audit trail as `reservation.moved`.
-    bool rescheduleReservation(int reservationId, int newStart,
-                               int newEnd, int today,
+    bool rescheduleReservation(int reservationId, int newStart, int newEnd, int today,
                                std::string &errorOut);
 
     /// (v3.2.0) Move every still-queued occurrence of a series at
@@ -222,13 +227,11 @@ public:
     /// stays put; the remaining ones move relative to the earliest
     /// one still queued. Returns the number of bookings moved;
     /// zero with the reason in `errorOut`.
-    int rescheduleSeries(int seriesId, int newNextStart, int today,
-                         std::string &errorOut);
+    int rescheduleSeries(int seriesId, int newNextStart, int today, std::string &errorOut);
 
     /// Extend the customer's active rental. Fails when the car is not
     /// currently rented by them or later bookings would be pushed.
-    bool renewRental(const std::string &carName, int extraDays,
-                     std::string &errorOut);
+    bool renewRental(const std::string &carName, int extraDays, std::string &errorOut);
 
     /// Pay off the logged-in customer's balance. Returns the paid amount
     /// (-1 when the user is not a customer).
@@ -243,8 +246,8 @@ public:
     /// range is invalid, the car is directly bookable for the range
     /// ("make a reservation instead") or the customer already waits
     /// for an overlapping range on the same car.
-    bool joinWaitlist(const std::string &carName, int startDate,
-                      int endDate, std::string &errorOut);
+    bool joinWaitlist(const std::string &carName, int startDate, int endDate,
+                      std::string &errorOut);
 
     /// Withdraw every wish the logged-in customer filed for this
     /// car. False when there is nothing to withdraw.
@@ -327,8 +330,38 @@ public:
     /// Every customer in username order (deterministic — the
     /// HashTable walk order is not), for the report's per-member
     /// loyalty rows. Staff and manager sessions are skipped.
-    void forEachCustomerSorted(
-        const std::function<void(const Customer *)> &fn) const;
+    void forEachCustomerSorted(const std::function<void(const Customer *)> &fn) const;
+
+    /* ---------------- Compliance & fleet service (v3.12.0) ---------------- */
+
+    /// Pure license check shared by every booking path: a recorded
+    /// expiry BEFORE the planned return refuses the booking.
+    static LicenseState checkLicense(int expirySerial, int endDate);
+
+    /// Manager-only (MANAGE_USERS): record or replace a customer's
+    /// license expiry. Audited as `license.recorded`.
+    bool setCustomerLicenseExpiry(const std::string &username, int expirySerial,
+                                  std::string &errorOut);
+
+    /// Customers whose recorded license is expired or expires within
+    /// `horizonDays` of `today`, soonest expiry first.
+    std::vector<const Customer *> customersWithExpiringLicenses(int today, int horizonDays) const;
+
+    /// Front-desk action (SEND_MAINTENANCE): advance a car's odometer
+    /// and optionally mark the service done in the same step. Audited
+    /// as `service.odometer` / `service.done`.
+    bool recordOdometer(const std::string &carName, int km, bool markServiced,
+                        std::string &errorOut);
+
+    /// Cars with at least one odometer reading, most urgent first:
+    /// overdue before due, smaller kmToService first.
+    std::vector<Car *> serviceDueFleet() const;
+
+    /// Copy the CSV state files into `backupDir` (created on demand).
+    /// Returns false when no data file could be copied. Audited as
+    /// `data.backup`.
+    bool backupDataFiles(const std::string &dataDir, const std::string &backupDir,
+                         std::string &errorOut) const;
 
     /* ---------------- Staff operations ---------------- */
 
@@ -338,12 +371,10 @@ public:
     /// Process a return: computes duration charge + late penalty in one
     /// place (the original added income TWICE — once on booking, once on
     /// return — inflating every report).
-    bool returnCar(const std::string &carName, int actualReturnDay,
-                   std::string &errorOut);
+    bool returnCar(const std::string &carName, int actualReturnDay, std::string &errorOut);
 
     bool recordMaintenance(const std::string &carName, const std::string &date,
-                           const std::string &description, double cost,
-                           std::string &errorOut);
+                           const std::string &description, double cost, std::string &errorOut);
 
     /// Per-car revenue + maintenance costs + grand totals.
     void printIncomeReport() const;
@@ -399,7 +430,7 @@ public:
 
     bool hasDataOnDisk(const std::string &dataDir = "data") const;
 
-private:
+  private:
     // ---- containers & ownership ----
     HashTable<std::string, User *> userIndex_;
     AVLTree<std::string, Car *> carIndex_;
@@ -433,8 +464,7 @@ private:
 
     /// Record one audit entry stamped with today's ISO date and the
     /// logged-in username ("?" when no session is active).
-    void audit(const std::string &action, const std::string &detail,
-               bool allowed = true) const;
+    void audit(const std::string &action, const std::string &detail, bool allowed = true) const;
 
     /// Permission gate for manager-exclusive calls: passes through
     /// when no session is active (programmatic use: scripts, tests,
@@ -450,8 +480,11 @@ private:
     /// Create ONE validated booking (id, heap insert) — the shared
     /// tail of makeReservation() and makeRecurringReservation(),
     /// so both paths audit and schedule identically.
-    Reservation *createBooking(Customer *customer, Car *car, int startDate,
-                               int endDate);
+    Reservation *createBooking(Customer *customer, Car *car, int startDate, int endDate);
+
+    /// Human-readable refusal for a booking whose license does not
+    /// outlast the planned return (v3.12.0).
+    static std::string licenseRefusalText(const Customer &customer, int endDate);
 
     /// Auto-book the best-fitting wish after a car freed up (a
     /// return was processed, maintenance finished). Silent no-op

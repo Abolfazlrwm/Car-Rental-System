@@ -53,12 +53,14 @@ struct MaintenanceRecord
     double cost;
 
     MaintenanceRecord(const std::string &d, const std::string &desc, double c)
-        : date(d), description(desc), cost(c) {}
+        : date(d), description(desc), cost(c)
+    {
+    }
 };
 
 class Car
 {
-public:
+  public:
     Car(const std::string &name, const std::string &brand, double pricePerDay);
     ~Car();
 
@@ -96,10 +98,7 @@ public:
     std::size_t reservationCount() const { return queue_.size(); }
 
     /// The booking that will be served next (earliest pickup). nullptr if none.
-    Reservation *currentReservation() const
-    {
-        return queue_.empty() ? nullptr : queue_.peek();
-    }
+    Reservation *currentReservation() const { return queue_.empty() ? nullptr : queue_.peek(); }
 
     /// Dequeue and RETURN the served booking — the caller (RentalManager)
     /// reads its data for the invoice, then deletes it.
@@ -134,8 +133,7 @@ public:
     /// waitlist", the CSV writer and duplicate checks).
     void forEachWaitlistEntry(const std::function<void(WaitlistEntry *)> &fn) const
     {
-        waitlist_.forEach([&](WaitlistEntry *e)
-                          { fn(e); });
+        waitlist_.forEach([&](WaitlistEntry *e) { fn(e); });
     }
 
     /// Remove and RETURN the highest-priority wish whose desired
@@ -154,22 +152,49 @@ public:
     /// Read-only visit of every queued booking (used by CSV export).
     void forEachReservation(const std::function<void(const Reservation *)> &fn) const
     {
-        queue_.forEach([&](const Reservation *r)
-                       { fn(r); });
+        queue_.forEach([&](const Reservation *r) { fn(r); });
     }
 
     /// Refresh status based on the queue: empty -> Available, else Reserved.
     void refreshStatus();
 
-    /* ---------------- Maintenance ---------------- */
-    void addMaintenanceLog(const std::string &date,
-                           const std::string &description, double cost);
-    const std::vector<MaintenanceRecord> &maintenanceLog() const
+    /* ---------------- Odometer & service interval (v3.12.0) ---------------- */
+    int odometerKm() const { return odometerKm_; }
+    int serviceIntervalKm() const { return serviceIntervalKm_; }
+    int lastServiceKm() const { return lastServiceKm_; }
+
+    /// Distance driven since the last recorded service.
+    int kmSinceService() const { return odometerKm_ - lastServiceKm_; }
+
+    /// Positive: km left until the next service. Negative: overdue by.
+    int kmToService() const { return serviceIntervalKm_ - kmSinceService(); }
+    bool serviceOverdue() const { return kmToService() < 0; }
+
+    /// Advance the odometer; readings that would run backwards are refused.
+    bool recordOdometer(int km)
     {
-        return maintenanceLog_;
+        if (km < odometerKm_)
+            return false;
+        odometerKm_ = km;
+        return true;
+    }
+    void markServiced() { lastServiceKm_ = odometerKm_; }
+
+    /// Restore a saved cars.csv row. Legacy rows (pre-3.12.0) carry no
+    /// service columns and default to 0 km / 10000 km / never serviced,
+    /// so an old fleet loads as "nothing due".
+    void restoreService(int odometer, int interval, int lastService)
+    {
+        odometerKm_ = odometer;
+        serviceIntervalKm_ = interval;
+        lastServiceKm_ = lastService;
     }
 
-private:
+    /* ---------------- Maintenance ---------------- */
+    void addMaintenanceLog(const std::string &date, const std::string &description, double cost);
+    const std::vector<MaintenanceRecord> &maintenanceLog() const { return maintenanceLog_; }
+
+  private:
     std::string name_;
     std::string brand_;
     double pricePerDay_;
@@ -180,6 +205,10 @@ private:
     PriorityQueue<Reservation *> queue_;
     PriorityQueue<WaitlistEntry *> waitlist_;
     std::vector<MaintenanceRecord> maintenanceLog_;
+
+    int odometerKm_ = 0;
+    int serviceIntervalKm_ = 10000;
+    int lastServiceKm_ = 0;
 };
 
 #endif // CAR_H

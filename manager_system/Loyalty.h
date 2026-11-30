@@ -144,13 +144,16 @@ inline int pointsEarnedFor(int lifetimePoints, double spend)
 {
     if (spend <= 0.0)
         return 0;
-    const double raw = spend * POINTS_PER_CURRENCY *
-                       tierMultiplier(tierForLifetimePoints(lifetimePoints));
+    const double raw =
+        spend * POINTS_PER_CURRENCY * tierMultiplier(tierForLifetimePoints(lifetimePoints));
     return static_cast<int>(raw); // floor: raw is never negative here
 }
 
 /// Credit value of `points` when redeemed against a bill.
-inline double pointsToValue(int points) { return points * POINT_VALUE; }
+inline double pointsToValue(int points)
+{
+    return points * POINT_VALUE;
+}
 
 /// Is `points` a well-formed redemption? At least MIN_REDEEM_POINTS
 /// and a multiple of REDEEM_STEP, so the credit is whole currency.
@@ -166,16 +169,13 @@ inline bool isRedeemableAmount(int points)
  */
 struct LoyaltyProfile
 {
-    int points = 0;          // spendable points right now
-    int lifetimePoints = 0;  // earned over all time, never spent
+    int points = 0;         // spendable points right now
+    int lifetimePoints = 0; // earned over all time, never spent
     int completedRentals = 0;
 
     LoyaltyTier tier() const { return tierForLifetimePoints(lifetimePoints); }
     /// 0 when the top rank is reached.
-    int pointsToNextTier() const
-    {
-        return ::pointsToNextTier(lifetimePoints);
-    }
+    int pointsToNextTier() const { return ::pointsToNextTier(lifetimePoints); }
 };
 
 /**

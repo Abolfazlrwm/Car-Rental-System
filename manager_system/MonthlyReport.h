@@ -37,12 +37,12 @@ struct MonthlyReport
     std::string month;
 
     int rentalsCompleted = 0;
-    double revenue = 0.0;      // invoiced totals (net of discounts,
-                               // including late fees)
+    double revenue = 0.0;       // invoiced totals (net of discounts,
+                                // including late fees)
     double discountGiven = 0.0; // sum of the discounts the pricing
-                               // engine took off the base charges
-    double lateFees = 0.0;     // sum of the penalties
-    int distinctCustomers = 0; // customers with >= 1 completed rental
+                                // engine took off the base charges
+    double lateFees = 0.0;      // sum of the penalties
+    int distinctCustomers = 0;  // customers with >= 1 completed rental
 
     /// Cars ordered by revenue (desc, name breaks ties). Cars with
     /// no completed rental this month are absent.
@@ -61,7 +61,6 @@ struct MonthlyReport
 /// Aggregate every ledger record whose ACTUAL return falls in
 /// `year`-`month` (month 1..12). An invalid month yields an empty
 /// report with an empty `month` label.
-MonthlyReport buildMonthlyReport(const RentalHistory &history, int year,
-                                 int month);
+MonthlyReport buildMonthlyReport(const RentalHistory &history, int year, int month);
 
 #endif // MONTHLY_REPORT_H

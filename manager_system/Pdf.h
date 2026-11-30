@@ -32,18 +32,16 @@ namespace pdf
 /// REST layer serves it straight from here. An invalid year or
 /// month is rejected before anything is built. False with the
 /// reason in `errorOut`.                           (v3.9.0)
-bool buildAllReportsPdf(const MonthlyReport &monthly, int year,
-                        int month, const LoyaltyOverview &loyalty,
-                        const AnalyticsReport &dashboard,
+bool buildAllReportsPdf(const MonthlyReport &monthly, int year, int month,
+                        const LoyaltyOverview &loyalty, const AnalyticsReport &dashboard,
                         std::string &out, std::string &errorOut);
 
 /// Write the consolidated report as `path` (cover + one page per
 /// report: monthly, loyalty, dashboard). Missing parent
 /// directories are created. False with the reason in `errorOut`.
 ///                                                 (v3.9.0)
-bool writeAllReportsPdf(const MonthlyReport &monthly, int year,
-                        int month, const LoyaltyOverview &loyalty,
-                        const AnalyticsReport &dashboard,
+bool writeAllReportsPdf(const MonthlyReport &monthly, int year, int month,
+                        const LoyaltyOverview &loyalty, const AnalyticsReport &dashboard,
                         const std::string &path, std::string &errorOut);
 
 } // namespace pdf
