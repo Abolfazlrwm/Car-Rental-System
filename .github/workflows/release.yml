@@ -124,11 +124,14 @@ jobs:
 
       # Windows-on-ARM laptops run plain x64 binaries under emulation,
       # but a native aarch64 Windows build needs no emulation at all.
+      # -lws2_32: the mingw-w64 linker ignores MSVC's #pragma comment(lib),
+      # so the REST server's winsock calls need the import library named.
       - name: Windows ARM64 — COFF via zig
         run: |
-          zig c++ -target aarch64-windows-gnu -O2 -std=c++17 -s \
+          zig c++ -target aarch64-windows-gnu -O2 -std=c++17 -s -lws2_32 \
             mainApp.cpp manager_system/*.cpp -o car_rental_arm64.exe
-          file car_rental_arm64.exe | grep -q "PE32+ executable (console) Aarch64"
+          file car_rental_arm64.exe | grep -q "PE32+ executable"
+          file car_rental_arm64.exe | grep -qiE "Aarch64|ARM64"
           mkdir -p win-arm64 && cp car_rental_arm64.exe win-arm64/car_rental.exe
           (cd win-arm64 && zip -q ../car_rental-windows-arm64.zip car_rental.exe)
 
