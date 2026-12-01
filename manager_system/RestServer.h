@@ -26,8 +26,9 @@
  *      change is validated, priced and audited interactively;
  *    - the router (routeGet) is pure — no sockets — so the unit
  *      suite tests every endpoint without networking;
- *    - the server binds 127.0.0.1 only (dev/automation use; expose
- *      it through `docker run -p` if you need it elsewhere);
+ *    - the server binds 127.0.0.1 unless --bind names another
+ *      numeric IPv4 (`--bind=0.0.0.0 --serve=8080` is what a
+ *      `docker run -p` publish needs);
  *    - runs with NO logged-in session, and the facade's permission
  *      gates pass through exactly in that programmatic mode — the
  *      same lane the JSON/CSV exports use;
@@ -62,6 +63,11 @@ std::string urlDecode(const std::string &text);
 /// Lookup one key in an "a=1&b=2" query string ("" when absent).
 std::string queryParam(const std::string &query, const std::string &key);
 
+/// Parse a dotted-quad IPv4 into its host-order value ("127.0.0.1"
+/// -> 2130706433). Strict: four octets, 0..255, digits only — no
+/// inet_pton dependency on either platform. (v3.13.0)
+bool parseIpv4(const std::string &text, unsigned long &hostOrderOut);
+
 struct Response
 {
     int status = 200;
@@ -75,9 +81,10 @@ Response routeGet(RentalManager &manager, const std::string &path, const std::st
 /// Serialise a Response as a full HTTP/1.1 reply.
 std::string httpResponse(const Response &response);
 
-/// Blocking accept loop on 127.0.0.1:port. Returns non-zero (with
-/// the reason in `errorOut`) when the socket cannot be set up.
-int serve(RentalManager &manager, int port, std::string &errorOut);
+/// Blocking accept loop on bindAddress:port (127.0.0.1 by default).
+/// Returns non-zero (with the reason in `errorOut`) when the socket
+/// cannot be set up.
+int serve(RentalManager &manager, int port, const std::string &bindAddress, std::string &errorOut);
 
 } // namespace rest
 

@@ -1,0 +1,101 @@
+# Development
+
+Everything you need to build, test and verify the project locally.
+No dependency management: the only tools are a C++17 compiler and the
+platform build system.
+
+## Prerequisites
+
+| Tool | Where used | Version note |
+|---|---|---|
+| g++ or clang++ | Linux/macOS builds | any C++17-capable release |
+| MSVC (Visual Studio) | Windows build | C++17 (`/std:c++17` via CMake) |
+| CMake | the CI build matrix | ≥ 3.10 |
+| make | Linux/macOS quick path | — |
+| clang-format | style enforcement | **pinned 23.1.5** in CI — use the same version locally |
+| Emscripten | `make wasm` | pinned 3.1.74 |
+| zig 0.13.0 | cross builds (Android, Windows-ARM) | only when cross-compiling |
+
+## Build & test (quick path)
+
+```sh
+make                 # car_rental + unit_tests
+make test            # build + run the suite (5,650 checks)
+./car_rental         # seeded fleet, menu loop
+```
+
+## Build & test (CMake — what CI does)
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release -j
+ctest --test-dir build --output-on-failure
+```
+
+## Verification used on every push
+
+| Check | Command | Expectation |
+|---|---|---|
+| Unit suite | `make test` | `5650 checks, 0 failure(s)`, `ALL TESTS PASSED` |
+| Sanitizers | `make asan` | clean run, zero reports |
+| Coverage | `make coverage` | gcovr report in `build/coverage/` |
+| Style | `clang-format --dry-run -Werror $(git ls-files '*.cpp' '*.h')` | no output |
+| Benchmarks | `make bench` | prints measured timings |
+| WASM | `make wasm && make wasm-test` | Node smoke: 10/10 PASS |
+| Versions | `bash scripts/check_versions.sh` | all declarations agree |
+
+## WebAssembly
+
+```sh
+source ~/emsdk/emsdk_env.sh    # emsdk 3.1.74
+make wasm                      # docs-site/demo/car_rental.js/.wasm
+make wasm-test                 # real Node smoke: banner → login → PDF → exit
+```
+
+The smoke test (`build/wasm_smoke.js`) drives the actual compiled
+program — seeding, login, report export, downloads, clean exit — the
+same bundle the GitHub Pages and Vercel demos serve.
+
+## Cross-compiling release assets
+
+The release workflow builds every asset from the pinned zig 0.13.0
+toolchain; the same commands work locally:
+
+```sh
+zig c++ -target aarch64-linux-musl -O2 -std=c++17 -s -lws2_32 \
+  mainApp.cpp manager_system/*.cpp -o car_rental            # Android ARM64
+zig c++ -target x86_64-linux-musl -O2 -std=c++17 -s -lws2_32 \
+  mainApp.cpp manager_system/*.cpp -o car_rental_x86_64     # Android x86_64
+zig c++ -target x86_64-macos -O2 -std=c++17 -s -lws2_32 \
+  mainApp.cpp manager_system/*.cpp -o car_rental            # macOS Intel
+zig c++ -target aarch64-windows-gnu -O2 -std=c++17 -s -lws2_32 \
+  mainApp.cpp manager_system/*.cpp -o car_rental_arm64.exe  # Windows ARM64
+```
+
+`-lws2_32` matters on the Windows target: the mingw-w64 linker
+ignores MSVC's `#pragma comment(lib)`, so the REST server's winsock
+calls need the import library named explicitly.
+
+## Conventions
+
+- **Formatting is CI-enforced** — run `clang-format -i` (23.1.5)
+  before committing; the check job fails otherwise.
+- **Version declarations must agree** — `APP_VERSION` in
+  `mainApp.cpp`, `project(... VERSION ...)` in `CMakeLists.txt` and
+  `CITATION.cff` are cross-checked by a CI job and
+  `scripts/check_versions.sh`.
+- **Tests accompany features** — each release's CHANGELOG entry
+  lists the checks added; the suite total appears in the release
+  notes.
+- **Zero dependencies is a design rule** — a new feature needs a
+  hand-rolled implementation (see [../README.md](../README.md)'s
+  principles section) before it needs a library.
+
+## Release flow (maintainers)
+
+1. `scripts/check_versions.sh` green, full suite green, WASM smoke green.
+2. CHANGELOG entry + release notes drafted (`scripts/release_notes_*.md`).
+3. Tag `vX.Y.Z` and push — `release.yml` builds all nine assets,
+   attaches them with `SHA256SUMS.txt`; `docker.yml` publishes the
+   GHCR image.
+4. Verify: asset count, checksums, Docker pull, Pages/Vercel demo.

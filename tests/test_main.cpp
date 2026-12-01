@@ -3990,6 +3990,17 @@ static void testRest()
     CHECK(rest::queryParam("a=1&b=x%20y", "b") == "x y");
     CHECK(rest::queryParam("a=1", "c").empty());
 
+    /* --bind: strict dotted-quad parsing (v3.13.0) */
+    unsigned long v4 = 0;
+    CHECK(rest::parseIpv4("127.0.0.1", v4) && v4 == 2130706433UL);
+    CHECK(rest::parseIpv4("0.0.0.0", v4) && v4 == 0UL);
+    CHECK(rest::parseIpv4("192.168.10.7", v4) && v4 == 3232238087UL);
+    CHECK(!rest::parseIpv4("256.1.1.1", v4));
+    CHECK(!rest::parseIpv4("1.2.3", v4));
+    CHECK(!rest::parseIpv4("1.2.3.4.5", v4));
+    CHECK(!rest::parseIpv4("a.b.c.d", v4));
+    CHECK(!rest::parseIpv4("", v4));
+
     // Endpoints over the seeded demo fleet.
     const rest::Response health = rest::routeGet(m, "/health", "");
     CHECK(health.status == 200 && health.body.find("\"ok\":true") != std::string::npos);

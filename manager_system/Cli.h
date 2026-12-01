@@ -37,13 +37,14 @@ namespace cli
 
 struct Options
 {
-    bool showHelp = false;    /// -h / --help: print usage, exit 0
-    bool showVersion = false; /// -v / --version: print version, exit 0
-    bool noColor = false;     /// --no-color: plain output for pipes, logs, CI
-    bool demo = false;        /// --demo (v3.4.0): narrated guided walkthrough
-    std::string lang;         /// --lang (v3.6.0): "fa" | "en"; empty = auto
-    int servePort = 0;        /// --serve (v3.7.0): REST port; 0 = off
-    std::string error;        /// non-empty -> usage error, names the argument
+    bool showHelp = false;                 /// -h / --help: print usage, exit 0
+    bool showVersion = false;              /// -v / --version: print version, exit 0
+    bool noColor = false;                  /// --no-color: plain output for pipes, logs, CI
+    bool demo = false;                     /// --demo (v3.4.0): narrated guided walkthrough
+    std::string lang;                      /// --lang (v3.6.0): "fa" | "en"; empty = auto
+    int servePort = 0;                     /// --serve (v3.7.0): REST port; 0 = off
+    std::string bindAddress = "127.0.0.1"; /// --bind (v3.13.0): REST listen address
+    std::string error;                     /// non-empty -> usage error, names the argument
 };
 
 inline Options parse(int argc, char *argv[])
@@ -71,6 +72,36 @@ inline Options parse(int argc, char *argv[])
                 opts.error = "--lang needs a value (fa|en)";
                 return opts;
             }
+        }
+        else if (arg == "--bind" || arg.rfind("--bind=", 0) == 0)
+        {
+            // "--bind=ADDR" or "--bind ADDR" (v3.13.0): the REST
+            // listen address; the default stays 127.0.0.1. Only digits
+            // and dots are accepted here — rest::parseIpv4 does the
+            // strict four-octet validation when the server starts.
+            std::string value;
+            bool hasValue = false;
+            if (arg.size() > 7)
+            {
+                value = arg.substr(7);
+                hasValue = true;
+            }
+            else if (i + 1 < argc)
+            {
+                const std::string next = argv[i + 1];
+                if (!next.empty() && next.find_first_not_of("0123456789.") == std::string::npos)
+                {
+                    value = next;
+                    ++i;
+                    hasValue = true;
+                }
+            }
+            if (!hasValue || value.empty())
+            {
+                opts.error = "--bind needs a numeric IPv4 address (e.g. 127.0.0.1)";
+                return opts;
+            }
+            opts.bindAddress = value;
         }
         else if (arg == "--serve" || arg.rfind("--serve=", 0) == 0)
         {

@@ -4,6 +4,25 @@ All notable changes to the Car Rental System are documented in this file.
 The detailed v1.0 → v2.0 story lives in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
 
+## [Unreleased]
+
+### Added
+
+- **`--bind` for the REST server** — `--serve` still listens on
+  127.0.0.1 by default, but `--bind=0.0.0.0 --serve=8080` (or any
+  numeric IPv4) makes the read-only API reachable beyond localhost,
+  which is what a `docker run -p` publish needs. The dotted-quad
+  parser is hand-rolled (no `inet_pton`) and unit-tested (8 checks).
+- **Five documentation pages** — [Architecture](docs/ARCHITECTURE.md)
+  (layering, container ownership, booking path, Mermaid diagram),
+  [REST API](docs/API.md) (every endpoint with real JSON),
+  [Development](docs/DEVELOPMENT.md) (build/test/sanitizers/WASM/cross
+  builds), [Deployment](docs/DEPLOYMENT.md) (desktop, Docker,
+  Termux, reverse proxy, upgrades) and [FAQ](docs/FAQ.md) — plus a
+  documentation index in the README.
+- **Release checksums** — tagged releases now ship a
+  `SHA256SUMS.txt` over all assets.
+
 ## [3.12.0] — 2026-11-23
 
 ### Added
