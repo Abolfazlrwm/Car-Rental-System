@@ -1906,7 +1906,7 @@ int main(int argc, char *argv[])
             return 1;
         }
         std::string serveError;
-        const int serveExit = rest::serve(system, opts.servePort, serveError);
+        const int serveExit = rest::serve(system, opts.servePort, opts.bindAddress, serveError);
         if (serveExit != 0)
             std::cerr << "car_rental: " << serveError << "\n";
         return serveExit == 0 ? 0 : 1;

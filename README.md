@@ -29,6 +29,19 @@ There is also a live landing page, deployed automatically on every push:
 
 ![Landing page: the project summary, screenshot and links](docs/landing.png)
 
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [Usage guide](docs/USAGE.md) | every menu action, role by role |
+| [Architecture](docs/ARCHITECTURE.md) | layering, container ownership, the booking path |
+| [REST API](docs/API.md) | the read-only HTTP interface, endpoint by endpoint |
+| [Data formats](docs/DATA_FORMATS.md) | every CSV file, column by column, legacy rules |
+| [Development](docs/DEVELOPMENT.md) | build, test, sanitizers, coverage, WASM, cross builds |
+| [Deployment](docs/DEPLOYMENT.md) | desktop, Docker, Termux, reverse proxy, upgrades |
+| [Benchmarks](docs/BENCHMARKS.md) | measured numbers and the methodology behind them |
+| [FAQ](docs/FAQ.md) | the questions that actually come up |
+
 **Contents** — [Live demo](#-run-it-in-your-browser--live-demo) ·
 [Architecture](#-architecture) · [Features](#-features) ·
 [Demo](#-demo) · [Build & Run](#-build--run) ·

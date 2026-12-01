@@ -443,16 +443,59 @@ std::string httpResponse(const Response &response)
 
 /* ---------------- socket loop ---------------- */
 
-int serve(RentalManager &manager, int port, std::string &errorOut)
+bool parseIpv4(const std::string &text, unsigned long &hostOrderOut)
+{
+    unsigned long value = 0;
+    int octets = 0;
+    std::size_t i = 0;
+    while (i < text.size())
+    {
+        unsigned long octet = 0;
+        int digits = 0;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9')
+        {
+            octet = octet * 10 + static_cast<unsigned long>(text[i] - '0');
+            if (octet > 255)
+                return false;
+            ++digits;
+            ++i;
+        }
+        if (digits == 0 || digits > 3)
+            return false;
+        value = value * 256 + octet;
+        ++octets;
+        if (octets < 4)
+        {
+            if (i >= text.size() || text[i] != '.')
+                return false;
+            ++i;
+        }
+    }
+    if (octets != 4)
+        return false;
+    hostOrderOut = value;
+    return true;
+}
+
+int serve(RentalManager &manager, int port, const std::string &bindAddress, std::string &errorOut)
 {
 #ifdef __EMSCRIPTEN__
     (void)manager;
     (void)port;
+    (void)bindAddress;
     errorOut = "the REST server is not available in the WebAssembly build";
     return 1;
 #else
+    // A numeric IPv4, strictly parsed — the loopback default keeps
+    // the server private unless --bind deliberately widens it.
+    unsigned long hostOrder = 0;
+    if (!parseIpv4(bindAddress, hostOrder))
+    {
+        errorOut = "bind address must be a numeric IPv4 (e.g. 127.0.0.1 or 0.0.0.0)";
+        return 1;
+    }
     std::ostringstream banner;
-    banner << "[REST] listening on http://127.0.0.1:" << port << " — Ctrl-C to stop\n";
+    banner << "[REST] listening on http://" << bindAddress << ":" << port << " — Ctrl-C to stop\n";
     std::cout << banner.str();
 
 #ifdef _WIN32
@@ -477,7 +520,7 @@ int serve(RentalManager &manager, int port, std::string &errorOut)
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&one), sizeof(one));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // never exposed to the LAN
+    addr.sin_addr.s_addr = htonl(hostOrder); // 127.0.0.1 unless --bind says otherwise
     addr.sin_port = htons(static_cast<unsigned short>(port));
     if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0)
     {
