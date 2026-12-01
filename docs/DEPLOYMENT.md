@@ -19,7 +19,7 @@ resets to the demo seed. `reports/` holds exported CSV/JSON/PNG/PDF.
 Images are published on every tagged release to GHCR:
 
 ```sh
-docker pull ghcr.io/abolfazlrwm/car-rental-system:v3.12.0
+docker pull ghcr.io/abolfazlrwm/car-rental-system:3.13.0
 docker pull ghcr.io/abolfazlrwm/car-rental-system:latest
 
 # interactive console (needs -t; the UI is the product here)
