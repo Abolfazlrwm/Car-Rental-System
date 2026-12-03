@@ -290,6 +290,9 @@ static void offerReportDownload(const std::string &path)
                    static_cast<int>(bytes.size()));
 }
 
+// clang-format off: the EM_JS bodies below are JavaScript — the C++
+// lexer would split JS-only tokens (===, !==) and clang-format would
+// then "fix" them into invalid JS.
 /* (v3.14.0) Browser persistence: the interactive demo's state survives
  * a reload. The six state files mirror into localStorage under "crs.*"
  * keys after every successful save; boot replays them into the
@@ -301,7 +304,7 @@ static void offerReportDownload(const std::string &path)
 EM_JS(int, web_store_available, (), {
     try
     {
-        return (typeof localStorage == = "undefined") ? 0 : 1;
+        return (typeof localStorage == "undefined") ? 0 : 1;
     }
     catch (e)
     {
@@ -323,7 +326,7 @@ EM_JS(int, web_store_len, (const char *key), {
     try
     {
         var v = localStorage.getItem(UTF8ToString(key));
-        return v == = null ? -1 : v.length;
+        return v == null ? -1 : v.length;
     }
     catch (e)
     {
@@ -335,7 +338,7 @@ EM_JS(void, web_store_copy, (const char *key, char *out, int cap), {
     try
     {
         var v = localStorage.getItem(UTF8ToString(key));
-        if (v != = null)
+        if (v != null)
             stringToUTF8(v, out, cap);
     }
     catch (e)
@@ -359,7 +362,7 @@ EM_JS(int, web_store_count, (), {
         var n = 0;
         for (var i = 0; i < localStorage.length; i++)
         {
-            if (localStorage.key(i).lastIndexOf("crs.", 0) == = 0)
+            if (localStorage.key(i).lastIndexOf("crs.", 0) == 0)
                 n++;
         }
         return n;
@@ -369,6 +372,8 @@ EM_JS(int, web_store_count, (), {
         return 0;
     }
 });
+
+// clang-format on
 
 /// The six state files, mirrored into browser storage.
 static const char *const kWebStoreFiles[] = {"users.csv",    "cars.csv",      "reservations.csv",
