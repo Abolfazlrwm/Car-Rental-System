@@ -4,7 +4,7 @@ All notable changes to the Car Rental System are documented in this file.
 The detailed v1.0 → v2.0 story lives in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
 
-## [Unreleased]
+## [3.14.0] — 2026-12-03
 
 ### Added
 

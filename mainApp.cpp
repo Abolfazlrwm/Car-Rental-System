@@ -51,7 +51,7 @@
 #include "manager_system/RestServer.h"
 
 /* Program version, reported by --version / --help. */
-static const char *APP_VERSION = "3.13.0";
+static const char *APP_VERSION = "3.14.0";
 
 /* ============================================================
  *  Terminal colors (no-ops when stdout is piped)
