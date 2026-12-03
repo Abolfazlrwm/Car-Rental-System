@@ -44,7 +44,8 @@ struct Options
     std::string lang;                      /// --lang (v3.6.0): "fa" | "en"; empty = auto
     int servePort = 0;                     /// --serve (v3.7.0): REST port; 0 = off
     std::string bindAddress = "127.0.0.1"; /// --bind (v3.13.0): REST listen address
-    std::string error;                     /// non-empty -> usage error, names the argument
+    std::string apiToken; /// --token (v3.14.0): require Bearer auth on the REST API
+    std::string error;    /// non-empty -> usage error, names the argument
 };
 
 inline Options parse(int argc, char *argv[])
@@ -102,6 +103,32 @@ inline Options parse(int argc, char *argv[])
                 return opts;
             }
             opts.bindAddress = value;
+        }
+        else if (arg == "--token" || arg.rfind("--token=", 0) == 0)
+        {
+            // "--token=SECRET" or "--token SECRET" (v3.14.0): the REST
+            // API then answers only requests carrying
+            // "Authorization: Bearer SECRET" (/health stays open for
+            // liveness probes). Any non-empty secret up to 512 bytes.
+            std::string value;
+            bool hasValue = false;
+            if (arg.size() > 8)
+            {
+                value = arg.substr(8);
+                hasValue = true;
+            }
+            else if (i + 1 < argc)
+            {
+                value = argv[i + 1];
+                ++i;
+                hasValue = true;
+            }
+            if (!hasValue || value.empty() || value.size() > 512)
+            {
+                opts.error = "--token needs a secret (1..512 bytes)";
+                return opts;
+            }
+            opts.apiToken = value;
         }
         else if (arg == "--serve" || arg.rfind("--serve=", 0) == 0)
         {

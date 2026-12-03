@@ -10,6 +10,29 @@ with `charset=utf-8`.
 car_rental --serve              # 127.0.0.1:8080 (the default)
 car_rental --serve=9000         # explicit port
 car_rental --serve=8080 --bind=0.0.0.0   # reachable beyond localhost
+car_rental --serve=8080 --token="$(openssl rand -hex 32)"   # authenticated mode
+```
+
+## Authentication (v3.14.0)
+
+Without `--token` the API is open on its bind address — meant for the
+loopback default. `--token=SECRET` switches to authenticated mode:
+
+- every GET except `GET /health` must carry
+  `Authorization: Bearer SECRET`;
+- missing or wrong credentials answer `401` with a
+  `WWW-Authenticate: Bearer` challenge and `{"error":"..."}`;
+- the comparison is **constant-time** (no early exit on the first
+  differing byte), the token never appears in a log line, and
+  `/health` stays open so liveness probes keep working.
+
+```sh
+TOKEN=$(openssl rand -hex 32)
+car_rental --serve=8080 --token="$TOKEN" &
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/cars            # 401
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+     http://127.0.0.1:8080/cars                                                # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/health         # 200 (open)
 ```
 
 - The server binds **127.0.0.1 unless `--bind` says otherwise**;
@@ -44,6 +67,7 @@ car_rental --serve=8080 --bind=0.0.0.0   # reachable beyond localhost
 | `GET /reports/all.pdf` | `year=Y&month=M` | one consolidated PDF |
 
 Status codes: `200` OK · `400` malformed request line ·
+`401` missing/invalid bearer token (authenticated mode) ·
 `404` unknown car/route · `405` anything but GET.
 Errors are JSON too: `{"error":"..."}`.
 

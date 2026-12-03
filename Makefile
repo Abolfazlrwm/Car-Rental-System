@@ -95,6 +95,7 @@ wasm-test:
             -sENVIRONMENT=node \
             --pre-js scripts/wasm_smoke_pre.js
 	timeout 120 node build/wasm_smoke.js
+	timeout 120 env CRS_PHASE=2 node build/wasm_smoke.js
 
 # Debug build with GCC coverage instrumentation; runs the suite and writes
 # build-cov/coverage.txt + coverage.xml. Needs `pip install gcovr`.

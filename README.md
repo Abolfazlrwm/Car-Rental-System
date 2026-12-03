@@ -418,9 +418,12 @@ No compiler needed anywhere.
 ## 🌐 REST API (read-only, v3.7.0)
 
 `./car_rental --serve [port]` starts a tiny HTTP server (default
-8080, bound to 127.0.0.1 only, hand-rolled on POSIX sockets /
-Winsock — still zero dependencies) that exposes the manager's
-numbers as JSON:
+8080, bound to 127.0.0.1 unless `--bind` says otherwise, hand-rolled
+on POSIX sockets / Winsock — still zero dependencies) that exposes
+the manager's numbers as JSON. `--token=SECRET` switches on
+authenticated mode: every endpoint except `/health` then requires
+`Authorization: Bearer SECRET`, compared in constant time (v3.14.0,
+see [docs/API.md](docs/API.md)):
 
 | Endpoint | Returns |
 | --- | --- |
@@ -443,6 +446,11 @@ numbers as JSON:
 ./car_rental --serve 8080 &
 curl -s http://127.0.0.1:8080/cars | python3 -m json.tool
 curl -s "http://127.0.0.1:8080/monthly?year=2026&month=11"
+
+# authenticated mode (v3.14.0)
+TOKEN="$(openssl rand -hex 32)"
+./car_rental --serve 8081 --token="$TOKEN" &
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8081/cars
 ```
 
 Read-only by design — mutations stay in the TUI where every change

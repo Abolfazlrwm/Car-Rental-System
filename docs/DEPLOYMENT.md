@@ -29,11 +29,15 @@ docker run -it ghcr.io/abolfazlrwm/car-rental-system:latest
 docker run -it -v "$PWD/data:/workspace/data" \
   ghcr.io/abolfazlrwm/car-rental-system:latest
 
-# REST API, reachable from the host
+# REST API, reachable from the host — with authentication
 docker run -d -p 8080:8080 \
   ghcr.io/abolfazlrwm/car-rental-system:latest \
-  --serve=8080 --bind=0.0.0.0
+  --serve=8080 --bind=0.0.0.0 --token="$(openssl rand -hex 32)"
 ```
+
+Every endpoint except `/health` then requires
+`Authorization: Bearer <token>` (see [API.md](API.md)). Pass the token
+to clients as an environment variable, never in a URL.
 
 Notes that matter:
 
@@ -43,10 +47,11 @@ Notes that matter:
 - The REST server binds **127.0.0.1 by default — inside the
   container that means the published port would stay unreachable**.
   Pass `--bind=0.0.0.0` as shown above whenever you use `-p`.
-- The API is read-only and unauthenticated (see
-  [API.md](API.md)): binding `0.0.0.0` is meant for isolated
-  networks, home labs or a reverse proxy that adds TLS and access
-  control. Do not put it raw on the internet.
+- The API is read-only (see [API.md](API.md)). Since v3.14.0 it
+  also authenticates: `--token` requires a bearer token on every
+  call except `/health`. Binding `0.0.0.0` is still meant for
+  isolated networks, home labs or a reverse proxy that adds TLS —
+  do not put any unauthenticated service raw on the internet.
 
 ## Termux (Android)
 
@@ -67,8 +72,11 @@ The Emscripten bundle is the live demo: served from
 `abolfazlrwm.github.io/Car-Rental-System/demo.html`, mirrored on
 Vercel, and shipped as `car_rental-wasm-demo.zip` on every release
 for fully offline use. It runs the same `mainApp.cpp` — menus,
-reports, PNG/PDF downloads — entirely client-side; nothing persists
-between sessions (the demo always starts from the seeded fleet).
+reports, PNG/PDF downloads — entirely client-side. Since v3.14.0 the
+interactive demo **persists in the browser**: saving (option 14 or
+the exit paths) mirrors the state files into `localStorage`, and a
+reload restores the same fleet; *Reset* wipes it. `--demo` autoplay
+keeps its fresh-fleet contract.
 
 ## Reverse proxy (production REST)
 
