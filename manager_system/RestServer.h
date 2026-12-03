@@ -29,6 +29,11 @@
  *    - the server binds 127.0.0.1 unless --bind names another
  *      numeric IPv4 (`--bind=0.0.0.0 --serve=8080` is what a
  *      `docker run -p` publish needs);
+ *    - --token=SECRET switches on authenticated mode: every GET
+ *      except /health must carry "Authorization: Bearer SECRET"
+ *      (v3.14.0). The comparison is constant-time, the token never
+ *      reaches a log line, and 401 answers carry a
+ *      WWW-Authenticate: Bearer challenge;
  *    - runs with NO logged-in session, and the facade's permission
  *      gates pass through exactly in that programmatic mode — the
  *      same lane the JSON/CSV exports use;
@@ -68,6 +73,21 @@ std::string queryParam(const std::string &query, const std::string &key);
 /// inet_pton dependency on either platform. (v3.13.0)
 bool parseIpv4(const std::string &text, unsigned long &hostOrderOut);
 
+/// Value of one header ("Authorization") in a raw header block.
+/// Case-insensitive name, leading spaces and the trailing \r are
+/// stripped; "" when the header is absent. (v3.14.0)
+std::string headerValue(const std::string &headers, const std::string &name);
+
+/// Constant-time equality: no early exit on the first differing
+/// byte, so probing the token byte-by-byte gains an attacker
+/// nothing. (v3.14.0)
+bool timingSafeEqual(const std::string &a, const std::string &b);
+
+/// The authenticated-mode gate: true when the header block carries
+/// exactly "Authorization: Bearer <expectedToken>" (scheme
+/// case-insensitive per RFC 7235, single optional space). (v3.14.0)
+bool authorized(const std::string &headers, const std::string &expectedToken);
+
 struct Response
 {
     int status = 200;
@@ -81,10 +101,8 @@ Response routeGet(RentalManager &manager, const std::string &path, const std::st
 /// Serialise a Response as a full HTTP/1.1 reply.
 std::string httpResponse(const Response &response);
 
-/// Blocking accept loop on bindAddress:port (127.0.0.1 by default).
-/// Returns non-zero (with the reason in `errorOut`) when the socket
-/// cannot be set up.
-int serve(RentalManager &manager, int port, const std::string &bindAddress, std::string &errorOut);
+int serve(RentalManager &manager, int port, const std::string &bindAddress,
+          const std::string &apiToken, std::string &errorOut);
 
 } // namespace rest
 

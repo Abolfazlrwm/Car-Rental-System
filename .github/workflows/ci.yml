@@ -5,10 +5,19 @@ on:
     branches: [main, master]
   pull_request:
 
+# One run per ref at a time. In-progress work is never cancelled: the
+# free macOS runner pool queues for a long time, and a cancelled macOS
+# job costs a full re-run (rerun-failed-jobs) while a duplicate build
+# costs nothing.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-test:
     name: ${{ matrix.compiler }} / C++17 / ubuntu
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +89,7 @@ jobs:
   cross-platform:
     name: ${{ matrix.os }} / CMake + ctest
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 35  # macOS queues + builds slow
     strategy:
       fail-fast: false
       matrix:
@@ -104,6 +114,7 @@ jobs:
   sanitizers:
     name: AddressSanitizer + UBSan
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -121,6 +132,7 @@ jobs:
   wasm:
     name: WebAssembly build (Emscripten)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -140,6 +152,7 @@ jobs:
   format:
     name: clang-format check
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -155,6 +168,7 @@ jobs:
   versions:
     name: Version declarations agree
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -169,6 +183,7 @@ jobs:
   coverage:
     name: Unit-test coverage (gcovr)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 

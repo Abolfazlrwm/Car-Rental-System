@@ -20,7 +20,7 @@ platform build system.
 
 ```sh
 make                 # car_rental + unit_tests
-make test            # build + run the suite (5,650 checks)
+make test            # build + run the suite (5,674 checks)
 ./car_rental         # seeded fleet, menu loop
 ```
 
@@ -36,7 +36,7 @@ ctest --test-dir build --output-on-failure
 
 | Check | Command | Expectation |
 |---|---|---|
-| Unit suite | `make test` | `5650 checks, 0 failure(s)`, `ALL TESTS PASSED` |
+| Unit suite | `make test` | `5674 checks, 0 failure(s)`, `ALL TESTS PASSED` |
 | Sanitizers | `make asan` | clean run, zero reports |
 | Coverage | `make coverage` | gcovr report in `build/coverage/` |
 | Style | `clang-format --dry-run -Werror $(git ls-files '*.cpp' '*.h')` | no output |
@@ -49,7 +49,9 @@ ctest --test-dir build --output-on-failure
 ```sh
 source ~/emsdk/emsdk_env.sh    # emsdk 3.1.74
 make wasm                      # docs-site/demo/car_rental.js/.wasm
-make wasm-test                 # real Node smoke: banner → login → PDF → exit
+make wasm-test                 # two-phase Node smoke: fresh boot + save
+                               # (phase 1, 12 checks), then restore from
+                               # browser storage (phase 2, 5 checks)
 ```
 
 The smoke test (`build/wasm_smoke.js`) drives the actual compiled
@@ -90,6 +92,17 @@ calls need the import library named explicitly.
 - **Zero dependencies is a design rule** — a new feature needs a
   hand-rolled implementation (see [../README.md](../README.md)'s
   principles section) before it needs a library.
+
+## CI notes for maintainers
+
+- CI runs one-at-a-time per ref and never cancels in-progress work
+  (`cancel-in-progress: false`) — macOS runners on the free pool can
+  queue for many minutes and a cancelled job costs a re-run.
+- A macOS job that GitHub cancels while queued is an infra flake, not
+  a code failure: re-run only it with
+  `gh run rerun <run-id> --failed` (or the API
+  `POST /actions/runs/{id}/rerun-failed-jobs`). Every job now carries
+  a `timeout-minutes` cap so a hung runner cannot burn the hour.
 
 ## Release flow (maintainers)
 

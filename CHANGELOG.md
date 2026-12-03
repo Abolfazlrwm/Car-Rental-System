@@ -4,6 +4,35 @@ All notable changes to the Car Rental System are documented in this file.
 The detailed v1.0 → v2.0 story lives in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
 
+## [Unreleased]
+
+### Added
+
+- **Bearer-token authentication for the REST API** —
+  `--token=SECRET` makes every endpoint except `/health` require
+  `Authorization: Bearer SECRET`. Constant-time token comparison
+  (hand-rolled, unit-tested), `401` answers with a
+  `WWW-Authenticate: Bearer` challenge, the token never reaches a log
+  line. Without `--token` behaviour is unchanged. (16 new checks)
+- **Browser persistence for the WASM demo** — the interactive demo
+  mirrors the six state files into `localStorage` on every save and
+  restores them on reload, entirely client-side; the Restart button
+  is now a real reset (confirm + wipe). The Node smoke grew a second
+  phase that boots from the stored state and logs in (12 + 5 checks).
+- **Scale & load benchmarks** — `docs/BENCHMARKS.md` gains measured
+  whole-system numbers (10,000-reservation dataset: 9.6 ms
+  boot-to-listening, 20.6 MiB RSS, REST p50s from 0.13 ms) with a
+  documented methodology and honest limitations. Generators live in
+  `scripts/bench_*.py`.
+
+### Changed
+
+- **CI resilience** — every job carries `timeout-minutes`; the
+  workflow runs one-at-a-time per ref with
+  `cancel-in-progress: false`, after macOS jobs were twice cancelled
+  by the free runner pool while queued. The rerun procedure is
+  documented in `docs/DEVELOPMENT.md`.
+
 ## [3.13.0] — 2026-12-01
 
 ### Added

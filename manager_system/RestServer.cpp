@@ -12,6 +12,7 @@
 #include "RestServer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
@@ -80,6 +81,8 @@ const char *statusText(int status)
         return "OK";
     case 400:
         return "Bad Request";
+    case 401:
+        return "Unauthorized";
     case 404:
         return "Not Found";
     case 405:
@@ -435,8 +438,10 @@ std::string httpResponse(const Response &response)
 {
     std::ostringstream oss;
     oss << "HTTP/1.1 " << response.status << " " << statusText(response.status)
-        << "\r\nContent-Type: " << response.contentType
-        << "\r\nContent-Length: " << response.body.size() << "\r\nConnection: close\r\n\r\n"
+        << "\r\nContent-Type: " << response.contentType;
+    if (response.status == 401) // RFC 7235 challenge for the auth gate
+        oss << "\r\nWWW-Authenticate: Bearer";
+    oss << "\r\nContent-Length: " << response.body.size() << "\r\nConnection: close\r\n\r\n"
         << response.body;
     return oss.str();
 }
@@ -477,12 +482,73 @@ bool parseIpv4(const std::string &text, unsigned long &hostOrderOut)
     return true;
 }
 
-int serve(RentalManager &manager, int port, const std::string &bindAddress, std::string &errorOut)
+std::string headerValue(const std::string &headers, const std::string &name)
+{
+    std::size_t lineStart = 0;
+    while (lineStart < headers.size())
+    {
+        const std::size_t lineEnd = headers.find('\n', lineStart);
+        const std::size_t lineLen =
+            (lineEnd == std::string::npos ? headers.size() : lineEnd) - lineStart;
+        std::string line = headers.substr(lineStart, lineLen);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+            line.pop_back();
+        if (line.size() > name.size() + 1 && line[name.size()] == ':')
+        {
+            bool match = true;
+            for (std::size_t i = 0; i < name.size() && match; ++i)
+                match = std::tolower(static_cast<unsigned char>(line[i])) ==
+                        std::tolower(static_cast<unsigned char>(name[i]));
+            if (match)
+            {
+                std::size_t v = name.size() + 1;
+                while (v < line.size() && line[v] == ' ')
+                    ++v;
+                return line.substr(v);
+            }
+        }
+        if (lineEnd == std::string::npos)
+            break;
+        lineStart = lineEnd + 1;
+    }
+    return "";
+}
+
+bool timingSafeEqual(const std::string &a, const std::string &b)
+{
+    const std::size_t n = a.size() > b.size() ? a.size() : b.size();
+    unsigned char diff = a.size() == b.size() ? 0 : 1;
+    for (std::size_t i = 0; i < n; ++i)
+        diff |= static_cast<unsigned char>(i < a.size() ? a[i] : 0) ^
+                static_cast<unsigned char>(i < b.size() ? b[i] : 0);
+    return diff == 0;
+}
+
+bool authorized(const std::string &headers, const std::string &expectedToken)
+{
+    if (expectedToken.empty())
+        return false;
+    std::string value = headerValue(headers, "Authorization");
+    if (value.size() < 7)
+        return false;
+    for (int i = 0; i < 7; ++i) // scheme is case-insensitive (RFC 7235)
+        if (std::tolower(static_cast<unsigned char>(value[i])) !=
+            std::tolower(static_cast<unsigned char>("Bearer "[i])))
+            return false;
+    std::size_t t = 7;
+    while (t < value.size() && value[t] == ' ')
+        ++t;
+    return timingSafeEqual(value.substr(t), expectedToken);
+}
+
+int serve(RentalManager &manager, int port, const std::string &bindAddress,
+          const std::string &apiToken, std::string &errorOut)
 {
 #ifdef __EMSCRIPTEN__
     (void)manager;
     (void)port;
     (void)bindAddress;
+    (void)apiToken;
     errorOut = "the REST server is not available in the WebAssembly build";
     return 1;
 #else
@@ -495,7 +561,11 @@ int serve(RentalManager &manager, int port, const std::string &bindAddress, std:
         return 1;
     }
     std::ostringstream banner;
-    banner << "[REST] listening on http://" << bindAddress << ":" << port << " — Ctrl-C to stop\n";
+    banner << "[REST] listening on http://" << bindAddress << ":" << port << " — Ctrl-C to stop\n"
+           << "[REST] auth: "
+           << (apiToken.empty() ? "open (loopback bind)"
+                                : "Bearer token required (GET /health stays open)")
+           << "\n";
     std::cout << banner.str();
 
 #ifdef _WIN32
@@ -558,6 +628,8 @@ int serve(RentalManager &manager, int port, const std::string &bindAddress, std:
             resp = errorJson(400, "malformed request");
         else if (req.method != "GET")
             resp = errorJson(405, "read-only API: GET only");
+        else if (!apiToken.empty() && req.path != "/health" && !authorized(request, apiToken))
+            resp = errorJson(401, "missing or invalid bearer token");
         else
             resp = routeGet(manager, req.path, req.query);
         const std::string reply = httpResponse(resp);

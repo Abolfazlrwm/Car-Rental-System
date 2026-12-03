@@ -57,15 +57,18 @@ unless you say otherwise.
 
 ## Does the browser demo persist anything?
 
-No. The WebAssembly build runs the full program in-memory with the
-seeded fleet; reload starts fresh. Reports and PNG/PDF files are
-real files the program generates — the demo hands them to you as
-downloads. For persistent state, use the desktop binary, Docker, or
-Termux.
+Since v3.14.0, yes. The interactive demo mirrors the six state files
+into the browser's `localStorage` every time you save (option 14, or
+the save-and-logout / exit paths) and restores them on the next
+reload — the same fleet, accounts and bookings come back, entirely
+client-side. The *Reset* button wipes the stored state (it asks
+first), and `--demo` autoplay keeps its fresh-fleet contract.
+Reports and PNG/PDF files are real files the program generates — the
+demo hands them to you as downloads.
 
 ## How is this tested?
 
-5,650 checks on every push: gcc + clang on Linux, MSVC on Windows,
+5,674 checks on every push: gcc + clang on Linux, MSVC on Windows,
 CMake/ctest on all three OSes, AddressSanitizer + UBSan, gcovr
 coverage, clang-format enforcement, a version-declaration agreement
 check, and a Node smoke test that drives the real WASM bundle

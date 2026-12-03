@@ -113,6 +113,10 @@ static std::string cyan(const std::string &s)
 #include <thread>
 #endif
 #include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 struct DemoStep
@@ -284,6 +288,135 @@ static void offerReportDownload(const std::string &path)
     const std::size_t slash = path.find_last_of("/\\");
     crs_offer_file(path.substr(slash == std::string::npos ? 0 : slash + 1).c_str(), bytes.data(),
                    static_cast<int>(bytes.size()));
+}
+
+/* (v3.14.0) Browser persistence: the interactive demo's state survives
+ * a reload. The six state files mirror into localStorage under "crs.*"
+ * keys after every successful save; boot replays them into the
+ * in-memory file system before the ordinary load path. --demo keeps
+ * its fresh-fleet contract, and the page's Reset button clears the
+ * keys. Silent no-op when the browser denies storage (private mode,
+ * quota exceeded). */
+
+EM_JS(int, web_store_available, (), {
+    try
+    {
+        return (typeof localStorage == = "undefined") ? 0 : 1;
+    }
+    catch (e)
+    {
+        return 0;
+    }
+});
+
+EM_JS(void, web_store_put, (const char *key, const char *val), {
+    try
+    {
+        localStorage.setItem(UTF8ToString(key), UTF8ToString(val));
+    }
+    catch (e)
+    {
+    }
+});
+
+EM_JS(int, web_store_len, (const char *key), {
+    try
+    {
+        var v = localStorage.getItem(UTF8ToString(key));
+        return v == = null ? -1 : v.length;
+    }
+    catch (e)
+    {
+        return -1;
+    }
+});
+
+EM_JS(void, web_store_copy, (const char *key, char *out, int cap), {
+    try
+    {
+        var v = localStorage.getItem(UTF8ToString(key));
+        if (v != = null)
+            stringToUTF8(v, out, cap);
+    }
+    catch (e)
+    {
+    }
+});
+
+EM_JS(void, web_store_del, (const char *key), {
+    try
+    {
+        localStorage.removeItem(UTF8ToString(key));
+    }
+    catch (e)
+    {
+    }
+});
+
+EM_JS(int, web_store_count, (), {
+    try
+    {
+        var n = 0;
+        for (var i = 0; i < localStorage.length; i++)
+        {
+            if (localStorage.key(i).lastIndexOf("crs.", 0) == = 0)
+                n++;
+        }
+        return n;
+    }
+    catch (e)
+    {
+        return 0;
+    }
+});
+
+/// The six state files, mirrored into browser storage.
+static const char *const kWebStoreFiles[] = {"users.csv",    "cars.csv",      "reservations.csv",
+                                             "waitlist.csv", "audit_log.csv", "rental_history.csv"};
+
+/// Mirror data/*.csv into localStorage after every successful save.
+static void webStoreSync()
+{
+    if (!web_store_available())
+        return;
+    for (const char *name : kWebStoreFiles)
+    {
+        const std::string key = std::string("crs.") + name;
+        std::ifstream f(std::string("data/") + name, std::ios::binary);
+        if (!f)
+        {
+            web_store_del(key.c_str()); // stale key for a now-absent file
+            continue;
+        }
+        const std::string body((std::istreambuf_iterator<char>(f)),
+                               std::istreambuf_iterator<char>());
+        web_store_put(key.c_str(), body.c_str());
+    }
+}
+
+/// Boot-time restore: replay the stored files into the in-memory file
+/// system and load them like an ordinary ./data directory. Returns
+/// true when a previous session actually came back.
+static bool webStoreRestore(RentalManager &system)
+{
+    if (!web_store_available() || web_store_count() == 0)
+        return false;
+    std::filesystem::create_directories("data");
+    for (const char *name : kWebStoreFiles)
+    {
+        const std::string key = std::string("crs.") + name;
+        const int n = web_store_len(key.c_str());
+        if (n < 0)
+        {
+            std::remove((std::string("data/") + name).c_str());
+            continue;
+        }
+        std::vector<char> buf(static_cast<std::size_t>(n) * 4 + 16, '\0');
+        web_store_copy(key.c_str(), buf.data(), static_cast<int>(buf.size()));
+        std::ofstream f(std::string("data/") + name, std::ios::binary | std::ios::trunc);
+        f.write(buf.data(), static_cast<std::streamsize>(std::strlen(buf.data())));
+    }
+    return system.loadData();
 }
 
 static bool readLine(const std::string &prompt, std::string &out)
@@ -1563,19 +1696,36 @@ static void managerMenu(RentalManager &system, bool &running)
         if (g_demoOn)
             std::cout << yellow(L("  Guided demo: the fleet lives in memory — nothing to save.\n"));
         else
-            std::cout << (system.saveData() ? green(L("  Data saved to ./data\n"))
-                                            : red(L("  Could not write data files.\n")));
+        {
+            const bool saved = system.saveData();
+#ifdef __EMSCRIPTEN__
+            if (saved)
+                webStoreSync();
+#endif
+            std::cout << (saved ? green(L("  Data saved to ./data\n"))
+                                : red(L("  Could not write data files.\n")));
+        }
         break;
     case 15:
         if (!g_demoOn)
+        {
             system.saveData();
+#ifdef __EMSCRIPTEN__
+            webStoreSync();
+#endif
+        }
         system.logout();
         std::cout << (g_demoOn ? yellow(L("  Demo fleet kept in memory. Logged out.\n"))
                                : yellow(L("  Data saved. Logged out.\n")));
         break;
     case 16:
         if (!g_demoOn)
+        {
             system.saveData();
+#ifdef __EMSCRIPTEN__
+            webStoreSync();
+#endif
+        }
         std::cout << (g_demoOn ? yellow(L("  Demo fleet kept in memory. Goodbye!\n"))
                                : yellow(L("  Data saved. Goodbye!\n")));
         running = false;
@@ -1878,7 +2028,16 @@ int main(int argc, char *argv[])
     printBanner();
 
     // Load persisted state; a fresh clone gets a ready-to-demo fleet.
-    if (g_demoOn)
+    // (v3.14.0) The interactive browser demo restores the previous
+    // session from storage first; --demo stays fresh by design.
+    bool restoredInBrowser = false;
+#ifdef __EMSCRIPTEN__
+    if (!g_demoOn)
+        restoredInBrowser = webStoreRestore(system);
+#endif
+    if (restoredInBrowser)
+        std::cout << green(L("  Restored the previous session from browser storage.\n"));
+    else if (g_demoOn)
     {
         // The guided demo plays on a fresh in-memory fleet: ./data is
         // neither read nor written, so it can run anywhere, any time.
@@ -1906,7 +2065,8 @@ int main(int argc, char *argv[])
             return 1;
         }
         std::string serveError;
-        const int serveExit = rest::serve(system, opts.servePort, opts.bindAddress, serveError);
+        const int serveExit =
+            rest::serve(system, opts.servePort, opts.bindAddress, opts.apiToken, serveError);
         if (serveExit != 0)
             std::cerr << "car_rental: " << serveError << "\n";
         return serveExit == 0 ? 0 : 1;
@@ -1952,6 +2112,11 @@ int main(int argc, char *argv[])
     // Persist everything so the next run continues where we left off.
     // (--demo never writes: its fleet was in-memory by design.)
     if (!g_demoOn)
+    {
         system.saveData();
+#ifdef __EMSCRIPTEN__
+        webStoreSync();
+#endif
+    }
     return 0;
 }

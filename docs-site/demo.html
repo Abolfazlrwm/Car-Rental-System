@@ -105,7 +105,7 @@
     <div class="term-head">
       <div class="term-title">car_rental — data/ lives in memory</div>
       <div class="term-btns">
-        <button id="restart" type="button">Restart (fresh fleet)</button>
+        <button id="restart" type="button">Reset (wipe saved state)</button>
         <button id="autoplay" type="button">Auto-play demo</button>
       </div>
     </div>
@@ -264,6 +264,16 @@
   });
 
   document.getElementById('restart').addEventListener('click', function () {
+    if (!window.confirm('Reset the demo? The fleet, accounts and bookings saved in this browser will be wiped.'))
+      return;
+    try {
+      var keys = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k.lastIndexOf('crs.', 0) === 0) keys.push(k);
+      }
+      for (var i = 0; i < keys.length; i++) localStorage.removeItem(keys[i]);
+    } catch (e) { /* storage unavailable: nothing to wipe */ }
     location.reload();
   });
 

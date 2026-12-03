@@ -4001,6 +4001,25 @@ static void testRest()
     CHECK(!rest::parseIpv4("a.b.c.d", v4));
     CHECK(!rest::parseIpv4("", v4));
 
+    /* --token: header extraction, constant-time compare, the gate (v3.14.0) */
+    const std::string hdr = "Host: x\r\nAUTHORIZATION: Bearer s3cret\r\nX-Url: a:b\r\n";
+    CHECK(rest::headerValue(hdr, "Authorization") == "Bearer s3cret");
+    CHECK(rest::headerValue(hdr, "X-Url") == "a:b");
+    CHECK(rest::headerValue(hdr, "Missing").empty());
+    CHECK(rest::headerValue("Authorization:  spaced  \r\n", "Authorization") == "spaced");
+    CHECK(rest::timingSafeEqual("abc", "abc"));
+    CHECK(!rest::timingSafeEqual("abc", "abd"));
+    CHECK(!rest::timingSafeEqual("abc", "ab"));
+    CHECK(!rest::timingSafeEqual("", "x"));
+    CHECK(rest::authorized("Authorization: bearer tok\r\n", "tok"));
+    CHECK(rest::authorized("Authorization: Bearer tok\r\n", "tok"));
+    CHECK(!rest::authorized("Authorization: Bearer tok\r\n", "other"));
+    CHECK(!rest::authorized("Authorization: Bearer \r\n", "other"));
+    CHECK(!rest::authorized("", "tok"));
+    CHECK(!rest::authorized("Authorization: Basic tok\r\n", "tok"));
+    CHECK(!rest::authorized("Authorization: Bearer tok extra\r\n", "tok"));
+    CHECK(!rest::authorized("Authorization: Bearer tok\r\n", ""));
+
     // Endpoints over the seeded demo fleet.
     const rest::Response health = rest::routeGet(m, "/health", "");
     CHECK(health.status == 200 && health.body.find("\"ok\":true") != std::string::npos);
