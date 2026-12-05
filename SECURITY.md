@@ -24,11 +24,13 @@ This is an educational, dependency-free C++17 console project, so the
 threat model is modest — but some areas are taken seriously and reports
 are very welcome there:
 
-- **Password storage** — salted SHA-256 (`SHA256.{h,cpp}`, `User.cpp`).
-  Hashing correctness is regression-tested against official NIST test
-  vectors. (Yes, for production systems you would use Argon2/bcrypt —
-  see `docs/IMPROVEMENTS.md` for why SHA-256 was the right call *for
-  this project*.)
+- **Password storage** — PBKDF2-HMAC-SHA256 (`User.cpp`), with
+  100,000 iterations and a fresh 16-byte salt from the operating
+  system CSPRNG for each account. The SHA-256 and PBKDF2 primitives
+  are implemented in the project and regression-tested against
+  published test vectors. For internet-facing production identity
+  systems, prefer a maintained password-hashing library and tune its
+  work factor to the deployment environment.
 - **CSV round-trip** — malformed or hostile `data/*.csv` files must not
   crash the app or corrupt state (`RentalManager::loadData`).
 - **Memory safety** — the full suite is expected to stay clean under
