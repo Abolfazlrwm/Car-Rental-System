@@ -80,8 +80,11 @@ keeps its fresh-fleet contract.
 
 ## Reverse proxy (production REST)
 
-Because the API is GET-only and unauthenticated, the intended
-production shape is:
+The API is GET-only and bearer-token authentication is optional:
+without `--token` it is open on its bind address; with `--token` every
+endpoint except `/health` requires a bearer token. For production,
+prefer enabling `--token` and/or enforcing authentication at the proxy.
+The intended network shape is:
 
 ```
 internet → TLS termination + auth at the proxy → 127.0.0.1:8080
