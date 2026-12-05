@@ -39,11 +39,17 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/health         # 
   `--bind` accepts a numeric IPv4 address only.
 - Mutations stay in the TUI — this API is **GET-only by design**;
   anything else answers `405`.
-- There is **no authentication**: it exposes the same operational
-  numbers the manager screen already shows and carries no write
-  path. Do not bind it to a public interface — put a reverse proxy
-  with TLS and its own access control in front if you must (see
-  [DEPLOYMENT.md](DEPLOYMENT.md)).
+- Authentication is **optional**, not automatic. Without `--token`, every
+  route is readable by anyone who can reach the bind address; with
+  `--token`, every route except `/health` requires the bearer credential.
+  The API is read-only, but it exposes fleet details, reservations,
+  financial summaries and audit entries; treat those as operational
+  data, not public content.
+- The server speaks plain HTTP and does not provide TLS. Keep the
+  default loopback binding for local use. For remote access, require
+  a strong token and put the service behind a TLS-terminating,
+  access-controlled reverse proxy or private network. `/health`
+  deliberately remains unauthenticated for liveness probes.
 - The WebAssembly build has no sockets; `--serve` there reports the
   server as unavailable (the router itself is compiled and tested).
 
