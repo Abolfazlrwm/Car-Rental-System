@@ -107,7 +107,7 @@ tree and asserting the height stays within the theoretical bound.
 
 **Accounts & security**
 - Customer self-registration; Manager creates Staff/Manager accounts
-- **Salted SHA-256** password storage (implemented from scratch, verified
+- **PBKDF2-HMAC-SHA256** password storage (100,000 iterations, per-user CSPRNG salt) (implemented from scratch, verified
   against official NIST test vectors)
 - Auto-block after 3 failed logins, Manager can unblock
 - **Permission matrix** (v2.5.0): manager / staff / customer rights
@@ -491,7 +491,7 @@ Car-Rental-System/
 │   ├── HashTable.h          # separate chaining + rehashing
 │   ├── PriorityQueue.h      # binary min-heap, auto-growing
 │   └── DoublyLinkedList.h   # O(1) pushes at both ends
-├── tests/test_main.cpp      # 5,471 checks, dependency-free framework
+├── tests/test_main.cpp      # 5,674 checks, dependency-free framework
 ├── scripts/demo.sh          # scripted end-to-end walkthrough
 ├── benchmarks/
 │   └── bench_containers.cpp # `make bench` — ours vs std, measured
@@ -561,7 +561,7 @@ The suite needs no external framework and runs in milliseconds:
   [ ok ] Monthly report: builder maths
   [ ok ] RentalManager: monthly report flow
 
-5584 checks, 0 failure(s)
+5674 checks, 0 failure(s)
 ALL TESTS PASSED
 ```
 
