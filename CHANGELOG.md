@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- Clarify that REST bearer authentication is opt-in, `/health` remains
+  public, the API exposes operational and audit data, and transport TLS
+  must be provided by a trusted reverse proxy.
+- Correct the Docker REST example to bind the container interface and use
+  a bearer token instead of publishing an unreachable, unauthenticated
+  loopback listener.
+
 All notable changes to the Car Rental System are documented in this file.
 The detailed v1.0 → v2.0 story lives in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
