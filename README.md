@@ -457,9 +457,17 @@ Read-only by design — mutations stay in the TUI where every change
 is validated, priced and audited interactively; the router is pure
 (unit-tested without sockets), JSON is escaped with the same escaper
 the report writer uses, and the WebAssembly build compiles the
-router but reports `serve()` unavailable. In Docker, publish the
-port to reach it: `docker run -p 8080:8080
-ghcr.io/abolfazlrwm/car-rental-system --serve`.
+router but reports `serve()` unavailable. In Docker, the process must bind to the container interface;
+publish the port only on a trusted network and enable a bearer token:
+
+```bash
+TOKEN="$(openssl rand -hex 32)"
+docker run -d -p 8080:8080 ghcr.io/abolfazlrwm/car-rental-system:latest \
+  --serve=8080 --bind=0.0.0.0 --token="$TOKEN"
+```
+
+The API is plain HTTP; terminate TLS at a trusted reverse proxy for
+remote access. See [Deployment](docs/DEPLOYMENT.md).
 
 ---
 
