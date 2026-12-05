@@ -31,6 +31,16 @@ are very welcome there:
   published test vectors. For internet-facing production identity
   systems, prefer a maintained password-hashing library and tune its
   work factor to the deployment environment.
+- **REST API exposure (v3.14.0)** — the read-only HTTP interface
+  exposes fleet inventory, reservation dates, revenue summaries and
+  audit entries. Bearer authentication is opt-in via `--token`; without
+  it, callers who can reach the bind address can read every route except
+  that `/health` remains public even when a token is configured. The
+  service uses plain HTTP, not TLS. Keep the default loopback binding for
+  local use; for remote access require a strong token, TLS at a trusted
+  reverse proxy, and network access controls. Reports about auth bypass,
+  token handling, unintended data exposure, or unsafe network binding are
+  in scope.
 - **CSV round-trip** — malformed or hostile `data/*.csv` files must not
   crash the app or corrupt state (`RentalManager::loadData`).
 - **Memory safety** — the full suite is expected to stay clean under
