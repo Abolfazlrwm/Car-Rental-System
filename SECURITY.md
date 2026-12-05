@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 2.x | :white_check_mark: |
-| 1.x (course snapshot) | :x: |
+| 3.x (current release line) | :white_check_mark: |
+| 2.x and earlier | :x: |
 
 ## Reporting a vulnerability
 
