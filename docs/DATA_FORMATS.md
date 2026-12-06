@@ -1,21 +1,50 @@
 # CSV Data Formats
 
 All state lives in `data/` next to the binary. The folder is created
-automatically on save (exit, or the manager's *Save data to disk*), and
-every file is plain UTF-8 CSV with a header line, reloaded on the next
-start. Deleting `data/` resets the app to the demo seed.
+automatically on the first save, and every file is UTF-8 CSV with a
+header line, reloaded on the next start. Deleting `data/` resets the
+app to the demo seed.
+
+## How the files are written and read (v3.15.0)
+
+- **One codec for every file** (`manager_system/Csv.{h,cpp}`): fields
+  follow RFC 4180 — a field is wrapped in double quotes when it holds a
+  comma, a double quote, a line break or leading/trailing whitespace,
+  and quotes inside it are doubled. Plain fields are written exactly as
+  before, so files from older releases and new ones diff cleanly.
+  Before v3.15.0 values were written raw; a comma in a car name broke
+  `cars.csv`, and a crafted username could inject a whole `users.csv`
+  row (including a Manager role).
+- **Numbers keep their value**: state files use the shortest decimal
+  that reads back to exactly the same number (`846.81`, `1318.086`).
+  Older releases rounded to six significant digits on every save
+  (`123456.78` became `123457`).
+- **Atomic, verified saves**: each file is written to `<name>.tmp`,
+  flushed and checked, then renamed over the previous file — a crash or
+  a full disk leaves the old file intact. Files are written in binary
+  mode, so every platform produces the same LF-terminated bytes.
+- **Tolerant loading**: CRLF line endings (a file edited in Notepad) and
+  a UTF-8 byte-order mark are accepted. Rows whose identity is broken —
+  unknown role, duplicate key, a reference to a missing car or user, a
+  booking held by a non-customer, impossible or overlapping dates — are
+  skipped; damaged counters fall back to safe defaults. Nothing throws.
+  The console lists what was skipped, and because the next save would
+  drop those rows for good, the untouched originals are first copied to
+  `data/backups/load-repair-<timestamp>/`.
+- **Validation applies to new data only** (`Validation.h`): tightened
+  rules never lock an existing account or car out of a loaded file.
 
 ## users.csv
 
 ```
-username,salt,hash,role,blocked,failedLogins,balance,loyaltyPoints,lifetimePoints,completedRentals
+username,salt,hash,role,blocked,failedLogins,balance,loyaltyPoints,lifetimePoints,completedRentals,licenseExpiry
 ```
 
 | Column | Meaning |
 |---|---|
 | `username` | unique login name; also the hash-table key |
-| `salt` | random 8-byte salt from the OS entropy pool, hex-encoded (16 chars) |
-| `hash` | SHA-256(salt + password), hex-encoded |
+| `salt` | 16 random bytes from the OS CSPRNG, hex-encoded (32 chars) |
+| `hash` | the password hash — format below |
 | `role` | `Customer` / `Staff` / `Manager` |
 | `blocked` | `1` after 3 failed logins (or manual block), else `0` |
 | `failedLogins` | consecutive failed-login counter, reset on success |
@@ -23,29 +52,48 @@ username,salt,hash,role,blocked,failedLogins,balance,loyaltyPoints,lifetimePoint
 | `loyaltyPoints` | points available for redemption (customers, since v2.7.0) |
 | `lifetimePoints` | points earned over all time — never spent, decides the tier |
 | `completedRentals` | returns processed for this customer |
+| `licenseExpiry` | driving-license expiry, `YYYY-MM-DD`; empty = not recorded (since v3.12.0) |
 
-The three loyalty columns exist since v2.7.0. Rows from older files
-(without them) still load and default to all-zero — the tier is derived
-from the lifetime points on every read, never stored.
+Rows are sorted by username (since v3.15.0). The loyalty columns exist
+since v2.7.0 and `licenseExpiry` since v3.12.0; rows from older files
+(7 or 10 columns) still load with zero / unrecorded defaults — the tier
+is derived from the lifetime points on every read, never stored.
 
-The plaintext password is never stored. Authentication recomputes
-SHA-256(salt + attempt) and compares hashes — see `SHA256.{h,cpp}`,
-verified against the official NIST test vectors.
+**Password hashes.** The plaintext password is never stored. Since
+v3.15.0 the hash is self-describing:
+
+```
+pbkdf2_sha256$600000$<64 hex characters>
+```
+
+— PBKDF2-HMAC-SHA256 (RFC 8018) of the password with the row's salt
+string, 600,000 iterations (OWASP 2023), one 32-byte block. A bare
+64-hex digest, as written by v3.4.0–v3.14.x, is read as 100,000
+iterations and re-hashed at the current count on the account's next
+successful login (audited as `password.upgraded`). Note for downgrades:
+an upgraded row cannot be verified by v3.14.x or older. The primitives
+are pinned by NIST SHA-256 vectors and RFC 7914 PBKDF2 vectors in the
+unit suite.
 
 ## cars.csv
 
 ```
-name,brand,pricePerDay,status,income,maintenanceCost
+name,brand,pricePerDay,status,income,maintenanceCost,odometerKm,serviceIntervalKm,lastServiceKm
 ```
 
 | Column | Meaning |
 |---|---|
-| `name` | unique car name; also the AVL-tree key |
+| `name` | unique car name; also the AVL-tree key (commas are fine — quoted) |
 | `brand` | free text (e.g. `Ikco`, `Mercedes`) |
 | `pricePerDay` | daily rate, decimal |
 | `status` | integer — see table below |
 | `income` | cumulative gross income, feeds the income report |
 | `maintenanceCost` | cumulative maintenance cost, feeds the income report |
+| `odometerKm` | last recorded odometer reading (since v3.12.0) |
+| `serviceIntervalKm` | km between services, default `10000` (since v3.12.0) |
+| `lastServiceKm` | odometer at the last service (since v3.12.0) |
+
+Legacy rows with six columns load with `0` / `10000` / `0`.
 
 | `status` | Meaning |
 |---|---|
@@ -55,7 +103,32 @@ name,brand,pricePerDay,status,income,maintenanceCost
 | `3` | Maintenance |
 
 Row order equals the fleet's insertion order (the doubly linked list)
-and is preserved across runs.
+and is preserved across runs. After loading, the status is reconciled
+with the booking queue (v3.15.0): a car listed as reserved with no
+bookings becomes available, and an out-of-range status is replaced —
+it used to index the analytics arrays out of bounds.
+
+## maintenance.csv (data/)   — since v3.15.0
+
+The maintenance history of every car, one row per intervention in the
+order it was logged. Before v3.15.0 the history lived only in memory:
+after a restart the log was empty while the cost total remained.
+
+```
+carName,date,description,cost
+Pride 131,2026-11-01,"brake pads, front",80
+```
+
+| Column | Meaning |
+|---|---|
+| `carName` | car name, matches `cars.csv` |
+| `date` | the date entered at the desk, `YYYY-MM-DD` |
+| `description` | free text (up to 200 characters) |
+| `cost` | cost of the intervention |
+
+The cumulative `maintenanceCost` in `cars.csv` stays the source of truth
+for the income report; these rows restore the history without counting
+the costs twice. A data folder without this file loads as before.
 
 ## reservations.csv
 
@@ -75,7 +148,11 @@ id,carName,customer,requestTime,startDate,endDate,seriesId
 Within a car, the booking queue serves the earliest `startDate` first
 (binary min-heap); ties are broken by `requestTime` (FIFO). Live
 reservations survive restarts because the queues are rebuilt from this
-file on load.
+file on load; since v3.15.0 rows are written in that service order.
+The loader refuses rows naming a non-customer account (v3.14.0 cast a
+Staff or Manager to a customer and corrupted memory on the next
+return), duplicate ids and bookings that overlap an earlier row on the
+same car.
 
 ## rental_history.csv (data/)   — since v3.0.0
 
@@ -131,6 +208,12 @@ Separate from `data/`, the manager can export two snapshot reports
 from the *Export CSV reports* menu entry. They are written on demand
 into `reports/` (created automatically, git-ignored) and are **not**
 reloaded on startup — the app state always lives in `data/`.
+
+Report files use the same RFC 4180 quoting. Two extra rules apply
+because they are meant for spreadsheets (v3.15.0): a text cell that
+starts with `=`, `+`, `-`, `@`, TAB or CR is prefixed with `'` so the
+spreadsheet shows it as text instead of evaluating a formula (OWASP CSV
+injection), and money is printed to the cent.
 
 ### fleet_report.csv
 
@@ -290,15 +373,29 @@ date,actor,action,result,detail
   `loyalty.redeemed`, `maintenance.sent`, `maintenance.finished`,
   `maintenance.logged`, `export.fleet`, `export.bookings`,
   `export.loyalty`, `export.monthly`, `waitlist.joined`,
-  `waitlist.left`, `waitlist.served`, `waitlist.promoted`
+  `waitlist.left`, `waitlist.served`, `waitlist.promoted`,
+  `license.recorded`, `license.blocked`, `service.odometer`,
+  `service.done`, `data.backup` (v3.12.0); and since v3.15.0
+  `reservation.cancelled`, `rental.renewed`, `bill.paid`,
+  `car.repriced`, `car.retired`, `password.changed`,
+  `password.change` (wrong current password, denied),
+  `password.reset`, `password.recovered` (offline
+  `--reset-password`), `password.upgraded` (legacy hash re-hashed).
+  Denied attempts at gated operations are recorded under the
+  operation's own id with `result=denied` and the missing permission
+  in the detail (e.g. `car.returned`, `audit.view`, `user.directory`,
+  `license.review`, `pickups.fleet`, `report.income`).
 - `result` — `ok` or `denied` (failed logins count as denied)
 - `detail` — full free-text context (the on-screen table truncates
   it to 30 characters; the file never does)
 
 ## Notes
 
-- Files are rewritten in full on every save; do not edit them while the
-  app is running.
-- Money columns use plain decimal notation, two digits typical.
+- Files are rewritten in full (atomically) on every save — since
+  v3.15.0 after every action that changed something; do not edit them
+  while the app is running.
+- Money columns in state files use plain decimal notation with full
+  precision; reports print cents.
+- Run one instance per `data/` folder — there is no cross-process lock.
 - The layout is intentionally boring on purpose: any spreadsheet can
   open these files, and `docs/DATA_FORMATS.md` is the contract.
