@@ -107,6 +107,15 @@ static bool approx(double a, double b, double eps = 1e-6)
     return std::fabs(a - b) < eps;
 }
 
+/// Delete a scratch directory tree. Portable replacement for the
+/// former `system("rm -rf ...")` calls, which silently did nothing on
+/// Windows (no rm in cmd.exe) and left stale fixtures behind.
+static void removeTree(const std::string &dir)
+{
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+
 /* ============================================================
  *  SHA-256 (official NIST test vectors)
  * ============================================================ */
@@ -467,7 +476,7 @@ static void testDates()
 
     // ---- legacy CSV round-trip: a pre-2.3.0 reservations.csv ------------
     const std::string dir = "/tmp/crs_test_legacy_dates";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     {
         RentalManager m;
         m.seedDemoData();
@@ -528,7 +537,7 @@ static void testDates()
         CHECK(r3 != nullptr);
         CHECK_EQ(Date::toISO(r3->startDate()), std::string("2050-01-05"));
     }
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 }
 
 /* ============================================================
@@ -763,7 +772,7 @@ static void testRentalManagerPersistence()
 {
     const std::string dir = "/tmp/crs_test_data";
 
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     {
         RentalManager m;
         m.seedDemoData();
@@ -963,7 +972,7 @@ static void testRentalManagerStats()
 static void testRentalManagerReports()
 {
     const std::string dir = "/tmp/crs_test_reports";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     RentalManager m;
     m.seedDemoData();
@@ -1338,7 +1347,7 @@ static void testJsonEscaping()
 static void testJsonExport()
 {
     const std::string dir = "/tmp/crs_test_json";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     /* ---- todaySerial round-trips through the calendar layer ---- */
     const int today = Date::todaySerial();
@@ -1549,7 +1558,7 @@ static void testJsonExport()
 static void testJsonLoyaltyExport()
 {
     const std::string dir = "/tmp/crs_test_json_loyalty";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     RentalManager m;
     CHECK(m.addCar(new Car("Rider", "TestCo", 40.0)));
@@ -2320,7 +2329,7 @@ static void testLoyaltyMaths()
 static void testRentalManagerLoyalty()
 {
     const std::string dir = "/tmp/crs_loyalty_data";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     RentalManager m;
     CHECK(m.registerCustomer("parisa", "pass1234"));
@@ -2503,7 +2512,7 @@ static void testRentalManagerLoyalty()
 static void testLoyaltyOverview()
 {
     const std::string dir = "/tmp/crs_loyalty_overview";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     // Five customers across the ranks, a top-member tie, one staff
@@ -2693,7 +2702,7 @@ static void testReminderMaths()
 static void testRecurringFacade()
 {
     const std::string dir = "/tmp/crs_recurring";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
@@ -2851,7 +2860,7 @@ static void testRecurringFacade()
 static void testRentalManagerReminders()
 {
     const std::string dir = "/tmp/crs_reminders";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
@@ -2983,7 +2992,7 @@ static void testRescheduleMoveRules()
 static void testRentalManagerReschedule()
 {
     const std::string dir = "/tmp/crs_reschedule";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
@@ -3191,7 +3200,7 @@ static void testRentalManagerReschedule()
 static void testRentalHistoryLedger()
 {
     const std::string dir = "/tmp/crs_rental_history";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     // Append-only: records come back in completion order.
@@ -3323,7 +3332,7 @@ static void testMonthlyReportBuilder()
 static void testRentalManagerMonthly()
 {
     const std::string dir = "/tmp/crs_monthly";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
