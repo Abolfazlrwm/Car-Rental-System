@@ -1,8 +1,8 @@
 #include "User.h"
 
-#include <iomanip>
+#include <cstdlib>
+#include <cstring>
 #include <random>
-#include <sstream>
 
 User::User(const std::string &username, const std::string &role)
     : username_(username), role_(role), blocked_(false), failedLogins_(0)
@@ -12,117 +12,140 @@ User::User(const std::string &username, const std::string &role)
 namespace
 {
 
-// PBKDF2 iteration count. OWASP's 2023 guidance for PBKDF2-HMAC-SHA256 is
-// 600k; for this CLI demo 100k keeps a login attempt well under a second on
-// commodity hardware while still making offline guessing 100,000x more
-// expensive than the single SHA-256 pass it replaces. Tune upward for
-// anything user-facing at scale.
-constexpr int kPbkdf2Iterations = 100000;
+// PBKDF2 iteration count for new hashes: OWASP's 2023 guidance for
+// PBKDF2-HMAC-SHA256. The v3.15.0 HMAC precomputes its key pads and runs
+// allocation-free, so 600k iterations cost less wall time than the 100k
+// of the previous implementation did.
+constexpr int kDefaultIterations = User::DEFAULT_ITERATIONS;
+
+// Bare 64-hex digests written by v3.4.0-v3.14.x used this count.
+constexpr int kLegacyIterations = 100000;
+
+// Upper bound accepted from a stored hash: keeps a tampered users.csv from
+// turning one login into a multi-minute computation.
+constexpr int kMaxStoredIterations = 10000000;
+
+const char kHashPrefix[] = "pbkdf2_sha256$";
 
 /// Live iteration count; the test suite lowers it (see
 /// User::setIterationsForTesting) so its many login attempts stay fast
 /// under the sanitizers. Production code never calls the setter.
-int g_pbkdf2Iterations = kPbkdf2Iterations;
+int g_pbkdf2Iterations = kDefaultIterations;
 
-/// Random 16-byte salt drawn directly from the OS CSPRNG (std::random_device
-/// is the only standard-library entropy source that is allowed to be and,
-/// on every supported platform, is a real CSPRNG; seeding a deterministic
-/// generator like mt19937_64 from it, as before, buys nothing).
+/// Random 16-byte salt from std::random_device — the standard library's
+/// entropy source, backed by the OS CSPRNG on every toolchain that can
+/// build this project (rand_s on Windows, getrandom / arc4random /
+/// crypto.getRandomValues elsewhere). Each call yields 32 random bits;
+/// all four bytes are used.
 std::string randomSaltHex()
 {
     static const char *hexDigits = "0123456789abcdef";
     std::random_device device;
-    std::ostringstream saltStream;
-    for (int i = 0; i < 16; ++i)
+    std::string salt;
+    salt.reserve(32);
+    for (int word = 0; word < 4; ++word)
     {
-        const auto byte = static_cast<unsigned char>(device());
-        saltStream << hexDigits[byte >> 4] << hexDigits[byte & 0x0F];
+        const auto bits = static_cast<std::uint32_t>(device());
+        for (int shift = 0; shift < 32; shift += 8)
+        {
+            const auto byte = static_cast<unsigned char>(bits >> shift);
+            salt += hexDigits[byte >> 4];
+            salt += hexDigits[byte & 0x0F];
+        }
     }
-    return saltStream.str();
+    return salt;
 }
 
-/// Decodes a hex digest string into its raw bytes.
-std::string hexDecode(const std::string &hex)
+/// HMAC-SHA256 (RFC 2104) with the key pads absorbed ONCE: the inner and
+/// outer contexts are snapshots taken after hashing (K xor ipad) and
+/// (K xor opad), so each MAC costs two compressions of its own data
+/// instead of re-hashing the padded key every time.
+struct HmacSha256
 {
-    auto nibble = [](char c) -> unsigned char
+    SHA256 inner;
+    SHA256 outer;
+
+    explicit HmacSha256(const std::string &key)
     {
-        if (c >= '0' && c <= '9')
-            return static_cast<unsigned char>(c - '0');
-        return static_cast<unsigned char>(c - 'a' + 10);
-    };
-    std::string raw;
-    raw.reserve(hex.size() / 2);
-    for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
-        raw += static_cast<char>((nibble(hex[i]) << 4) | nibble(hex[i + 1]));
-    return raw;
-}
-
-/// HMAC-SHA256 (RFC 2104) built on the repo's own one-shot SHA-256:
-/// H((K xor opad) || H((K xor ipad) || m)). SHA256::hash() speaks hex, so the
-/// inner digest is decoded back to its raw 32 bytes before it feeds the outer
-/// hash — the construction is over raw bytes, never over hex characters.
-std::string hmacSHA256(const std::string &key, const std::string &message)
-{
-    constexpr std::size_t blockSize = 64; // SHA-256 block size in bytes
-
-    std::string k = key;
-    if (k.size() > blockSize)
-        k = hexDecode(SHA256::hash(k));
-    k.resize(blockSize, '\x00');
-
-    std::string inner, outer;
-    inner.reserve(2 * blockSize + message.size());
-    outer.reserve(2 * blockSize);
-    for (std::size_t i = 0; i < blockSize; ++i)
-    {
-        inner += static_cast<char>(k[i] ^ 0x36);
-        outer += static_cast<char>(k[i] ^ 0x5c);
-    }
-    return SHA256::hash(outer + hexDecode(SHA256::hash(inner + message)));
-}
-
-/// PBKDF2-HMAC-SHA256 (RFC 2898) for a single 32-byte block, hex encoded.
-/// The XOR chain runs on the raw 32-byte digests, never on their hex forms.
-std::string pbkdf2SHA256(const std::string &salt, const std::string &password)
-{
-    // U1 = HMAC(P, S || INT(1)) with the big-endian 1 as its last byte.
-    std::string u = hexDecode(hmacSHA256(password, salt + std::string("\x00\x00\x00\x01", 4)));
-    std::string accumulator = u;
-    for (int i = 1; i < g_pbkdf2Iterations; ++i)
-    {
-        u = hexDecode(hmacSHA256(password, u));
-        for (std::size_t j = 0; j < accumulator.size(); ++j)
-            accumulator[j] = static_cast<char>(accumulator[j] ^ u[j]);
+        std::uint8_t block[SHA256::BLOCK_SIZE] = {0};
+        if (key.size() > SHA256::BLOCK_SIZE)
+        {
+            const SHA256::Digest hashed = SHA256::digest(key.data(), key.size());
+            std::memcpy(block, hashed.data(), hashed.size());
+        }
+        else
+        {
+            std::memcpy(block, key.data(), key.size());
+        }
+        std::uint8_t ipad[SHA256::BLOCK_SIZE];
+        std::uint8_t opad[SHA256::BLOCK_SIZE];
+        for (std::size_t i = 0; i < SHA256::BLOCK_SIZE; ++i)
+        {
+            ipad[i] = static_cast<std::uint8_t>(block[i] ^ 0x36);
+            opad[i] = static_cast<std::uint8_t>(block[i] ^ 0x5c);
+        }
+        inner.update(ipad, sizeof ipad);
+        outer.update(opad, sizeof opad);
     }
 
-    static const char *hexDigits = "0123456789abcdef";
-    std::ostringstream out;
-    for (unsigned char byte : accumulator)
-        out << hexDigits[byte >> 4] << hexDigits[byte & 0x0F];
-    return out.str();
-}
-
-/// Byte-wise comparison that always walks the full strings, so the number of
-/// operations does not depend on where the first differing byte sits.
-bool constantTimeEquals(const std::string &a, const std::string &b)
-{
-    // Compare against both lengths; a mismatch in length still walks a full
-    // pass so timing does not reveal how much of the digest matched. Indices
-    // are clamped so no byte beyond either string's own size is ever read.
-    const unsigned char *x = reinterpret_cast<const unsigned char *>(a.data());
-    const unsigned char *y = reinterpret_cast<const unsigned char *>(b.data());
-    const std::size_t n = a.size() > b.size() ? a.size() : b.size();
-    unsigned char diff = static_cast<unsigned char>(a.size() ^ b.size());
-    for (std::size_t i = 0; i < n; ++i)
+    SHA256::Digest mac(const void *message, std::size_t length) const
     {
-        const unsigned char xi = i < a.size() ? static_cast<unsigned char>(x[i]) : 0U;
-        const unsigned char yi = i < b.size() ? static_cast<unsigned char>(y[i]) : 0U;
-        diff |= static_cast<unsigned char>(xi ^ yi);
+        SHA256 in = inner;
+        in.update(message, length);
+        const SHA256::Digest innerDigest = in.finish();
+        SHA256 out = outer;
+        out.update(innerDigest.data(), innerDigest.size());
+        return out.finish();
     }
-    return diff == 0;
+};
+
+/// Split a stored hash into (iterations, hex digest). Legacy bare digests
+/// map to kLegacyIterations. False for a malformed versioned record.
+bool parseStoredHash(const std::string &stored, int &iterationsOut, std::string &hexOut)
+{
+    const std::size_t prefixLength = sizeof(kHashPrefix) - 1;
+    if (stored.compare(0, prefixLength, kHashPrefix) != 0)
+    {
+        iterationsOut = kLegacyIterations;
+        hexOut = stored;
+        return true;
+    }
+    const std::size_t dollar = stored.find('$', prefixLength);
+    if (dollar == std::string::npos || dollar == prefixLength || dollar - prefixLength > 9)
+        return false;
+    long value = 0;
+    for (std::size_t i = prefixLength; i < dollar; ++i)
+    {
+        if (stored[i] < '0' || stored[i] > '9')
+            return false;
+        value = value * 10 + (stored[i] - '0');
+    }
+    if (value < 1 || value > kMaxStoredIterations)
+        return false;
+    iterationsOut = static_cast<int>(value);
+    hexOut = stored.substr(dollar + 1);
+    return true;
 }
 
 } // namespace
+
+std::string User::pbkdf2Hex(const std::string &salt, const std::string &plainPassword,
+                            int iterations)
+{
+    // U1 = HMAC(P, S || INT(1)); Ui = HMAC(P, Ui-1); T = U1 ^ ... ^ Uc.
+    const HmacSha256 prf(plainPassword);
+    std::string first = salt;
+    first.append("\x00\x00\x00\x01", 4);
+    SHA256::Digest u = prf.mac(first.data(), first.size());
+    SHA256::Digest accumulator = u;
+    for (int i = 1; i < iterations; ++i)
+    {
+        u = prf.mac(u.data(), u.size());
+        for (std::size_t j = 0; j < accumulator.size(); ++j)
+            accumulator[j] ^= u[j];
+    }
+    return SHA256::toHex(accumulator);
+}
 
 void User::setPassword(const std::string &plainPassword)
 {
@@ -132,23 +155,36 @@ void User::setPassword(const std::string &plainPassword)
 
 std::string User::deriveHash(const std::string &salt, const std::string &plainPassword)
 {
-    return pbkdf2SHA256(salt, plainPassword);
+    return std::string(kHashPrefix) + std::to_string(g_pbkdf2Iterations) + "$" +
+           pbkdf2Hex(salt, plainPassword, g_pbkdf2Iterations);
+}
+
+int User::currentIterations()
+{
+    return g_pbkdf2Iterations;
 }
 
 void User::setIterationsForTesting(int iterations)
 {
-    if (iterations >= 1 && iterations <= kPbkdf2Iterations)
+    if (iterations >= 1 && iterations <= kDefaultIterations)
         g_pbkdf2Iterations = iterations;
 }
 
 bool User::verifyPassword(const std::string &plainPassword) const
 {
-    return constantTimeEquals(deriveHash(salt_, plainPassword), passwordHash_);
+    int iterations = 0;
+    std::string expected;
+    if (!parseStoredHash(passwordHash_, iterations, expected))
+        return false;
+    return constantTimeEquals(pbkdf2Hex(salt_, plainPassword, iterations), expected);
 }
 
-std::string Customer::serializeExtra() const
+bool User::needsRehash() const
 {
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(2) << balance_;
-    return oss.str();
+    int iterations = 0;
+    std::string expected;
+    if (!parseStoredHash(passwordHash_, iterations, expected))
+        return true;
+    const bool versioned = passwordHash_.compare(0, sizeof(kHashPrefix) - 1, kHashPrefix) == 0;
+    return !versioned || iterations != g_pbkdf2Iterations;
 }

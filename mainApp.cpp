@@ -741,12 +741,12 @@ static void loginScreen(RentalManager &system)
         // no pickups, so the screen stays quiet for staff.
         printPickupReminders(system);
     }
-    else if (system.userExists(username) && system.isUserBlocked(username))
-        std::cout << red(L("  This account is blocked. Contact the manager.\n"));
-    else if (system.userExists(username))
-        std::cout << red(L("  Wrong password. 3 failed attempts block the account!\n"));
     else
-        std::cout << red(L("  No such user.\n"));
+        // (v3.15.0) One message for every failure: telling "no such user"
+        // apart from "wrong password" let anyone at the desk enumerate
+        // the accounts. The audit trail keeps the precise reason.
+        std::cout << red(L("  Login failed: wrong username or password, or the account is\n"
+                           "  locked (3 failed attempts lock it - ask a manager).\n"));
 }
 
 /* ============================================================
@@ -1739,10 +1739,11 @@ static void managerMenu(RentalManager &system, bool &running)
         std::string user;
         if (!readToken(L("  Username to block: "), user))
             return;
-        if (system.blockUser(user))
+        std::string error;
+        if (system.blockUser(user, error))
             std::cout << yellow(L("  User \"") + user + L("\" blocked.\n"));
         else
-            std::cout << red(L("  No such user.\n"));
+            std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
         break;
     }
     case 12:

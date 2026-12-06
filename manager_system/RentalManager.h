@@ -154,7 +154,11 @@ class RentalManager
     std::string currentUserRole() const;
     std::string currentUsername() const;
 
-    bool blockUser(const std::string &username);   // returns false if absent
+    /// Manager-only. Refuses an unknown user, the caller's own account
+    /// and the last active Manager (v3.15.0) - either would lock the
+    /// desk out of its own administration. `errorOut` says why.
+    bool blockUser(const std::string &username, std::string &errorOut);
+    bool blockUser(const std::string &username);   // returns false if refused
     bool unblockUser(const std::string &username); // returns false if absent
     bool userExists(const std::string &username) const;
     bool isUserBlocked(const std::string &username) const;
@@ -543,6 +547,9 @@ class RentalManager
 
     // Classic polynomial rolling hash (base 31) used for username indexing.
     static std::size_t stringHash(const std::string &key);
+
+    /// Managers whose accounts are not blocked.
+    std::size_t activeManagerCount() const;
 
     /* ---- persistence helpers (v3.15.0) ---- */
     void loadUsers(const std::string &path);

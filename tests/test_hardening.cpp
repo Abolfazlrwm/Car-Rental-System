@@ -533,6 +533,102 @@ void testPersistenceHardening()
     removeTree(base);
 }
 
+/* ============================================================
+ *  Authentication hardening
+ * ============================================================ */
+void testAuthenticationHardening()
+{
+    const std::string base = scratchDir("crs_auth_hardening");
+    removeTree(base);
+    std::string err;
+
+    // ---- Legacy 100k digests verify and are upgraded on login --------
+    {
+        const std::string dir = base + "/legacy";
+        const std::string salt = "0123456789abcdef";
+        writeText(dir + "/users.csv", "username,salt,hash,role,blocked,failedLogins,balance\n"
+                                      "old," +
+                                          salt + "," + User::pbkdf2Hex(salt, "pass1234", 100000) +
+                                          ",Customer,0,0,0\n");
+        RentalManager m;
+        CHECK(m.loadData(dir));
+        CHECK(m.login("old", "pass1234"));
+        CHECK_EQ(m.auditLog().all().back().action, std::string("password.upgraded"));
+        CHECK(m.saveData(dir));
+        const std::string saved = readText(dir + "/users.csv");
+        CHECK(saved.find("pbkdf2_sha256$" + std::to_string(User::currentIterations()) + "$") !=
+              std::string::npos);
+        CHECK(saved.find(User::pbkdf2Hex(salt, "pass1234", 100000)) == std::string::npos);
+        m.logout();
+        RentalManager reloaded;
+        CHECK(reloaded.loadData(dir));
+        CHECK(reloaded.login("old", "pass1234"));                     // the upgraded hash works
+        CHECK(reloaded.auditLog().all().back().action == "login.ok"); // no second upgrade
+        reloaded.logout();
+        CHECK(!reloaded.login("old", "pass12345"));
+    }
+
+    // ---- The precomputed demo hashes are right at production strength
+    {
+        const int testIterations = User::currentIterations();
+        User::setIterationsForTesting(User::DEFAULT_ITERATIONS);
+        RentalManager m;
+        m.seedDemoData(); // restores the precomputed 600k digests
+        CHECK(m.login("admin", "manager123"));
+        m.logout();
+        CHECK(m.login("sara", "staff123"));
+        m.logout();
+        CHECK(m.login("ali", "customer123"));
+        m.logout();
+        CHECK(!m.login("ali", "customer124"));
+        User::setIterationsForTesting(testIterations);
+    }
+
+    // ---- Unknown usernames are audited like wrong passwords ----------
+    {
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(!m.login("nobody", "whatever1"));
+        CHECK_EQ(m.auditLog().all().back().action, std::string("login.failed"));
+        CHECK(!m.isLoggedIn());
+    }
+
+    // ---- Lockout safety: no self-block, never the last manager -------
+    {
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.login("admin", "manager123"));
+        CHECK(!m.blockUser("admin", err));
+        CHECK(err.find("own account") != std::string::npos);
+        CHECK(!m.isUserBlocked("admin"));
+        CHECK(m.blockUser("sara", err)); // staff can be blocked
+        CHECK(m.registerStaffAccount("boss2", "boss2-pass", "Manager", err));
+        CHECK(m.blockUser("boss2", err)); // two managers: one may go
+        CHECK(m.unblockUser("boss2"));
+        m.logout();
+        CHECK(m.login("boss2", "boss2-pass"));
+        CHECK(m.blockUser("admin", err)); // boss2 blocks admin: one manager left
+        CHECK(!m.blockUser("ghost", err));
+        CHECK_EQ(err, std::string("No such user."));
+        m.logout();
+
+        // Programmatic (no session) path: the last active manager stays.
+        RentalManager solo;
+        solo.seedDemoData();
+        CHECK(!solo.blockUser("admin", err));
+        CHECK(err.find("last active manager") != std::string::npos);
+        CHECK(solo.blockUser("ali", err));
+    }
+
+    // ---- REST token compare shares the fixed constant-time routine ----
+    {
+        CHECK(rest::timingSafeEqual("s3cret", "s3cret"));
+        CHECK(!rest::timingSafeEqual("s3cret", "s3cret" + std::string(256, '\0')));
+    }
+
+    removeTree(base);
+}
+
 } // namespace
 
 void runHardeningSuites()
@@ -541,4 +637,5 @@ void runHardeningSuites()
     runSuite("v3.15 validation rules", testValidationRules);
     runSuite("v3.15 atomic file writes", testAtomicFileWrites);
     runSuite("v3.15 persistence hardening", testPersistenceHardening);
+    runSuite("v3.15 authentication hardening", testAuthenticationHardening);
 }

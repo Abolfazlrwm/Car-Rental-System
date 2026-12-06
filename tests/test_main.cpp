@@ -104,21 +104,31 @@ static void testSHA256()
 // ============================================================
 static void testPasswordDerivation()
 {
-    // The KAT vectors are pinned at the production count; restore it for
-    // the few derivations here, then hand the fast count back.
-    User::setIterationsForTesting(100000);
-
-    // RFC 2898 PBKDF2-HMAC-SHA256, 100000 iterations, 32-byte key,
-    // independently computed (Python hashlib.pbkdf2_hmac) — pins the
-    // derivation against accidental changes.
-    CHECK_EQ(User::deriveHash("0123456789abcdef", "pass1234"),
+    // RFC 2898 / RFC 8018 PBKDF2-HMAC-SHA256, 32-byte key, independently
+    // computed (Python hashlib.pbkdf2_hmac) — pins the derivation against
+    // accidental changes. (v3.15.0: the primitive is exposed as
+    // pbkdf2Hex; the HMAC was rewritten to precompute its key pads.)
+    CHECK_EQ(User::pbkdf2Hex("0123456789abcdef", "pass1234", 100000),
              std::string("f422a27f1e1098c8fa1877a68e080021547a972d297a1993ba6fbecd0619d8ac"));
-    CHECK_EQ(User::deriveHash("salt", "password"),
+    CHECK_EQ(User::pbkdf2Hex("salt", "password", 100000),
              std::string("0394a2ede332c9a13eb82e9b24631604c31df978b4e2f0fbd2c549944f9d79a5"));
+    // RFC 7914 section 11 vectors (first 32 bytes of the 64-byte output).
+    CHECK_EQ(User::pbkdf2Hex("salt", "passwd", 1),
+             std::string("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"));
+    CHECK_EQ(User::pbkdf2Hex("NaCl", "Password", 80000),
+             std::string("4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"));
+    // A key longer than one SHA-256 block takes the hashed-key HMAC path.
+    CHECK_EQ(User::pbkdf2Hex("NaCl", std::string(100, 'x'), 1000),
+             std::string("78a17750cf7a2cb60802967f2013b5da9bb57cb4112b684a3a4120cf08615e69"));
 
     // The stored digest must not equal SHA256(salt + password) anymore.
     const std::string salt = "0123456789abcdef";
-    CHECK(User::deriveHash(salt, "pass1234") != SHA256::hash(salt + "pass1234"));
+    CHECK(User::pbkdf2Hex(salt, "pass1234", 1000) != SHA256::hash(salt + "pass1234"));
+
+    // (v3.15.0) Self-describing stored form at the current count.
+    const std::string stored = User::deriveHash(salt, "pass1234");
+    CHECK_EQ(stored, "pbkdf2_sha256$" + std::to_string(User::currentIterations()) + "$" +
+                         User::pbkdf2Hex(salt, "pass1234", User::currentIterations()));
 
     // The runtime salt is 16 CSPRNG bytes, hex encoded.
     Customer c("crypto");
@@ -126,9 +136,40 @@ static void testPasswordDerivation()
     CHECK_EQ(c.salt().size(), std::string::size_type(32)); // 16 bytes hex
     for (char ch : c.salt())
         CHECK(std::isdigit(static_cast<unsigned char>(ch)) || (ch >= 'a' && ch <= 'f'));
+    CHECK(c.verifyPassword("whatever"));
+    CHECK(!c.verifyPassword("whatevers"));
+    CHECK(!c.needsRehash());
+    Customer twin("twin");
+    twin.setPassword("whatever");
+    CHECK(twin.salt() != c.salt()); // same password, different salt and digest
+    CHECK(twin.passwordHash() != c.passwordHash());
 
-    // Back to the fast suite count for the login-heavy suites.
-    User::setIterationsForTesting(2000);
+    // Legacy bare digests (v3.4-v3.14) verify at 100,000 iterations and
+    // ask to be re-hashed; tampered or malformed records never verify.
+    Customer legacy("legacy");
+    legacy.restoreCredentials(
+        salt, "f422a27f1e1098c8fa1877a68e080021547a972d297a1993ba6fbecd0619d8ac", false, 0);
+    CHECK(legacy.verifyPassword("pass1234"));
+    CHECK(!legacy.verifyPassword("pass12345"));
+    CHECK(legacy.needsRehash());
+    Customer bogus("bogus");
+    bogus.restoreCredentials(salt, "pbkdf2_sha256$abc$deadbeef", false, 0);
+    CHECK(!bogus.verifyPassword("pass1234"));
+    bogus.restoreCredentials(salt, "pbkdf2_sha256$999999999$deadbeef", false, 0); // > 10M cap
+    CHECK(!bogus.verifyPassword("pass1234"));
+    CHECK(bogus.needsRehash());
+
+    // Constant-time compare: equal only for equal bytes AND lengths. The
+    // v3.14 version folded the length gap into one byte, so a digest
+    // padded with 256 NUL bytes still verified.
+    CHECK(constantTimeEquals("abc", "abc"));
+    CHECK(!constantTimeEquals("abc", "abd"));
+    CHECK(!constantTimeEquals("abc", "abc" + std::string(256, '\0')));
+    CHECK(!constantTimeEquals("", std::string(256, '\0')));
+    Customer padded("padded");
+    const std::string digest = User::deriveHash(salt, "pw-padded");
+    padded.restoreCredentials(salt, digest + std::string(256, '\0'), false, 0);
+    CHECK(!padded.verifyPassword("pw-padded"));
 }
 
 /* ============================================================

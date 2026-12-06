@@ -180,6 +180,9 @@ bool RentalManager::login(const std::string &username, const std::string &passwo
     User **slot = userIndex_.find(username);
     if (!slot) // FIX: original dereferenced null here and segfaulted
     {
+        // (v3.15.0) Spend the same PBKDF2 work a real account costs, so
+        // the response time does not reveal which usernames exist.
+        (void)User::deriveHash("0000000000000000000000000000dead", password);
         audit("login.failed", username + " (unknown user)", false);
         return false;
     }
@@ -203,6 +206,17 @@ bool RentalManager::login(const std::string &username, const std::string &passwo
     user->resetFailedLogins();
     currentUser_ = user;
     audit("login.ok", user->role());
+
+    // (v3.15.0) Legacy digests (100,000 iterations, v3.4-v3.14) and any
+    // hash below the current count are upgraded while the plain password
+    // is at hand - the only moment that is possible.
+    if (user->needsRehash())
+    {
+        user->setPassword(password);
+        audit("password.upgraded", user->username() + " -> " +
+                                       std::to_string(User::currentIterations()) +
+                                       " PBKDF2 iterations");
+    }
     return true;
 }
 
@@ -226,16 +240,50 @@ std::string RentalManager::currentUsername() const
     return currentUser_ ? currentUser_->username() : "";
 }
 
-bool RentalManager::blockUser(const std::string &username)
+std::size_t RentalManager::activeManagerCount() const
+{
+    std::size_t managers = 0;
+    userIndex_.forEach(
+        [&](const std::string &, User *u)
+        {
+            if (u->role() == "Manager" && !u->isBlocked())
+                ++managers;
+        });
+    return managers;
+}
+
+bool RentalManager::blockUser(const std::string &username, std::string &errorOut)
 {
     if (!permitted(Permission::MANAGE_USERS, "user.blocked"))
+    {
+        errorOut = "Only managers can block accounts.";
         return false;
+    }
     User **slot = userIndex_.find(username);
     if (!slot)
+    {
+        errorOut = "No such user.";
         return false;
+    }
+    if (*slot == currentUser_)
+    {
+        errorOut = "You cannot block your own account.";
+        return false;
+    }
+    if ((*slot)->role() == "Manager" && !(*slot)->isBlocked() && activeManagerCount() <= 1)
+    {
+        errorOut = "Refused: that is the last active manager account.";
+        return false;
+    }
     (*slot)->block();
     audit("user.blocked", username);
     return true;
+}
+
+bool RentalManager::blockUser(const std::string &username)
+{
+    std::string ignored;
+    return blockUser(username, ignored);
 }
 
 bool RentalManager::unblockUser(const std::string &username)
@@ -2331,18 +2379,50 @@ bool RentalManager::loadData(const std::string &dataDir)
 void RentalManager::seedDemoData()
 {
     // Demo accounts (documented in the README) -------------------
-    auto addDemoUser = [&](User *u, const char *pass)
+    // Their passwords are public, so their production-strength hashes
+    // (PBKDF2-HMAC-SHA256, 600,000 iterations) are precomputed - computed
+    // independently with Python's hashlib - instead of being derived at
+    // startup: first runs, the guided demo and the browser demo start
+    // without three ~0.4 s derivations. When a test has lowered the
+    // iteration count the hashes are derived the normal way.
+    struct DemoAccount
     {
-        u->setPassword(pass);
-        userIndex_.insert(u->username(), u);
+        const char *username;
+        const char *password;
+        const char *salt;
+        const char *digest; // pbkdf2Hex(salt, password, DEFAULT_ITERATIONS)
     };
-    addDemoUser(new Manager("admin"), "manager123");
-    addDemoUser(new Staff("sara"), "staff123");
+    static const DemoAccount kAdmin = {
+        "admin", "manager123", "fbdaf47373800822d809ba6e7ce48ba7",
+        "ff2762a582125261a11c68c9aa82ccfd9edab1a20aa34233b3931d48749b7e79"};
+    static const DemoAccount kSara = {
+        "sara", "staff123", "324cb9bfa7222f476abc28f8e0d55713",
+        "d47bfb29df035d7f5e274af9174889bb833744d251948c4de1bc65a6106f753d"};
+    static const DemoAccount kAli = {
+        "ali", "customer123", "02989e225d83ca51405150831a21153f",
+        "9dc216c44f5473e18b2ef365bbe62736422bbe43aff72573ee71e93e10083236"};
+    auto seedCredentials = [](User *u, const DemoAccount &account)
+    {
+        if (User::currentIterations() == User::DEFAULT_ITERATIONS)
+            u->restoreCredentials(account.salt,
+                                  "pbkdf2_sha256$" + std::to_string(User::DEFAULT_ITERATIONS) +
+                                      "$" + account.digest,
+                                  false, 0);
+        else
+            u->setPassword(account.password);
+    };
+
+    User *admin = new Manager(kAdmin.username);
+    seedCredentials(admin, kAdmin);
+    userIndex_.insert(admin->username(), admin);
+    User *sara = new Staff(kSara.username);
+    seedCredentials(sara, kSara);
+    userIndex_.insert(sara->username(), sara);
 
     // ali is a returning customer: Silver tier with points to
     // spend, so the loyalty screens have something to show.
-    Customer *ali = new Customer("ali");
-    ali->setPassword("customer123");
+    Customer *ali = new Customer(kAli.username);
+    seedCredentials(ali, kAli);
     ali->restoreLoyalty(340, 340, 3);
     userIndex_.insert(ali->username(), ali);
 

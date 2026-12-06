@@ -28,6 +28,7 @@
 #include "Pdf.h" // consolidated report bytes
 #include "Png.h" // Canvas, render*, encodePng
 #include "RentalManager.h"
+#include "SHA256.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -516,12 +517,7 @@ std::string headerValue(const std::string &headers, const std::string &name)
 
 bool timingSafeEqual(const std::string &a, const std::string &b)
 {
-    const std::size_t n = a.size() > b.size() ? a.size() : b.size();
-    unsigned char diff = a.size() == b.size() ? 0 : 1;
-    for (std::size_t i = 0; i < n; ++i)
-        diff |= static_cast<unsigned char>(i < a.size() ? a[i] : 0) ^
-                static_cast<unsigned char>(i < b.size() ? b[i] : 0);
-    return diff == 0;
+    return constantTimeEquals(a, b); // one implementation, shared with passwords
 }
 
 bool authorized(const std::string &headers, const std::string &expectedToken)
