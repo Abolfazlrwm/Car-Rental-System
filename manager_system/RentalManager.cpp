@@ -361,6 +361,12 @@ Car *RentalManager::searchCar(const std::string &name)
     return slot ? *slot : nullptr;
 }
 
+const Car *RentalManager::findCar(const std::string &name) const
+{
+    Car *const *slot = carIndex_.find(name);
+    return slot ? *slot : nullptr;
+}
+
 std::vector<Car *> RentalManager::findCarsByBrand(const std::string &brand) const
 {
     std::vector<Car *> matches;
@@ -742,6 +748,34 @@ std::vector<PickupReminder> RentalManager::upcomingPickups(int horizonDays, int 
             }
         });
 
+    sortReminders(result);
+    return result;
+}
+
+std::vector<PickupReminder> RentalManager::upcomingPickupsFleet(int horizonDays, int today) const
+{
+    std::vector<PickupReminder> result;
+    if (!permitted(Permission::HANDLE_DELIVERIES, "pickups.fleet"))
+        return result;
+    forEachCar(
+        [&](Car *car)
+        {
+            const Reservation *served =
+                car->status() == CarStatus::Rented ? car->currentReservation() : nullptr;
+            car->forEachReservation(
+                [&](const Reservation *r)
+                {
+                    if (r == served || !isUpcomingPickup(r->startDate(), today, horizonDays))
+                        return;
+                    PickupReminder rem;
+                    rem.carName = car->name();
+                    rem.reservationId = r->id();
+                    rem.seriesId = r->seriesId();
+                    rem.start = r->startDate();
+                    rem.daysAway = r->startDate() - today;
+                    result.push_back(rem);
+                });
+        });
     sortReminders(result);
     return result;
 }

@@ -13,14 +13,19 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <thread>
 
 #include "Analytics.h" // NamedCount
 #include "AuditLog.h"  // AuditEntry
 #include "Car.h"
+#include "Csv.h" // strict integer parsing of query values
 #include "Date.h"
 #include "JsonExport.h" // jsonEscape
 #include "Loyalty.h"    // LoyaltyOverview, tier names
@@ -38,7 +43,9 @@
 #ifndef __EMSCRIPTEN__
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 #endif
@@ -84,13 +91,28 @@ const char *statusText(int status)
         return "Bad Request";
     case 401:
         return "Unauthorized";
+    case 403:
+        return "Forbidden";
     case 404:
         return "Not Found";
     case 405:
         return "Method Not Allowed";
+    case 408:
+        return "Request Timeout";
+    case 431:
+        return "Request Header Fields Too Large";
+    case 500:
+        return "Internal Server Error";
     default:
-        return "OK";
+        return status < 400 ? "OK" : "Error";
     }
+}
+
+/// Strict query integer: the whole value must be a number ("1e3" and
+/// "12abc" used to be read as 1 and 12 by std::stoi).
+bool queryInt(const std::string &text, int &out)
+{
+    return csv::parseInt(text, out);
 }
 
 } // namespace
@@ -160,7 +182,7 @@ std::string queryParam(const std::string &query, const std::string &key)
 
 /* ---------------- endpoints ---------------- */
 
-Response routeGet(RentalManager &manager, const std::string &path, const std::string &query)
+Response routeGet(const RentalManager &manager, const std::string &path, const std::string &query)
 {
     if (path == "/health")
         return json(200, "{\"ok\":true,\"service\":\"car-rental\",\"live\":true}");
@@ -198,7 +220,7 @@ Response routeGet(RentalManager &manager, const std::string &path, const std::st
         const bool wantReservations =
             rest.size() > 13 && rest.substr(rest.size() - 13) == "/reservations";
         std::string name = wantReservations ? rest.substr(0, rest.size() - 13) : rest;
-        const Car *car = manager.searchCar(name);
+        const Car *car = manager.findCar(name);
         if (car == nullptr)
             return errorJson(404, "car not found");
         if (wantReservations)
@@ -269,17 +291,8 @@ Response routeGet(RentalManager &manager, const std::string &path, const std::st
     {
         int limit = 50;
         const std::string want = queryParam(query, "limit");
-        if (!want.empty())
-        {
-            try
-            {
-                limit = std::stoi(want);
-            }
-            catch (...)
-            {
-                return errorJson(400, "limit must be an integer");
-            }
-        }
+        if (!want.empty() && !queryInt(want, limit))
+            return errorJson(400, "limit must be an integer");
         if (limit < 1 || limit > 500)
             return errorJson(400, "limit must be between 1 and 500");
         const std::vector<AuditEntry> tail =
@@ -302,28 +315,22 @@ Response routeGet(RentalManager &manager, const std::string &path, const std::st
     {
         int days = 7;
         const std::string want = queryParam(query, "days");
-        if (!want.empty())
-        {
-            try
-            {
-                days = std::stoi(want);
-            }
-            catch (...)
-            {
-                return errorJson(400, "days must be an integer");
-            }
-        }
+        if (!want.empty() && !queryInt(want, days))
+            return errorJson(400, "days must be an integer");
         if (days < 1 || days > 30)
             return errorJson(400, "days must be between 1 and 30");
+        // (v3.15.0) The fleet-wide desk view. The customer-only view this
+        // used before needs a logged-in customer, which a server never
+        // has - the endpoint always answered an empty list.
         const std::vector<PickupReminder> pickups =
-            manager.upcomingPickups(days, Date::todaySerial());
+            manager.upcomingPickupsFleet(days, Date::todaySerial());
         std::ostringstream oss;
         oss << "{\"days\":" << days << ",\"count\":" << pickups.size() << ",\"pickups\":[";
         for (std::size_t i = 0; i < pickups.size(); ++i)
         {
             if (i)
                 oss << ",";
-            oss << "{\"car\":" << jstr(pickups[i].carName)
+            oss << "{\"id\":" << pickups[i].reservationId << ",\"car\":" << jstr(pickups[i].carName)
                 << ",\"start\":" << jstr(Date::toISO(pickups[i].start))
                 << ",\"daysAway\":" << pickups[i].daysAway
                 << ",\"seriesId\":" << pickups[i].seriesId << "}";
@@ -339,15 +346,8 @@ Response routeGet(RentalManager &manager, const std::string &path, const std::st
         if (yearText.empty() || monthText.empty())
             return errorJson(400, "year and month are required");
         int year = 0, month = 0;
-        try
-        {
-            year = std::stoi(yearText);
-            month = std::stoi(monthText);
-        }
-        catch (...)
-        {
+        if (!queryInt(yearText, year) || !queryInt(monthText, month))
             return errorJson(400, "year and month must be integers");
-        }
         if (month < 1 || month > 12 || year < 1)
             return errorJson(400, "month must be 1..12 and year positive");
         const MonthlyReport r = manager.monthlyReport(year, month);
@@ -385,15 +385,8 @@ Response routeGet(RentalManager &manager, const std::string &path, const std::st
         if (yearText.empty() || monthText.empty())
             return errorJson(400, "year and month are required");
         int year = 0, month = 0;
-        try
-        {
-            year = std::stoi(yearText);
-            month = std::stoi(monthText);
-        }
-        catch (...)
-        {
+        if (!queryInt(yearText, year) || !queryInt(monthText, month))
             return errorJson(400, "year and month must be integers");
-        }
         if (month < 1 || month > 12 || year < 1)
             return errorJson(400, "month must be 1..12 and year positive");
         const MonthlyReport r = manager.monthlyReport(year, month);
@@ -442,7 +435,12 @@ std::string httpResponse(const Response &response)
         << "\r\nContent-Type: " << response.contentType;
     if (response.status == 401) // RFC 7235 challenge for the auth gate
         oss << "\r\nWWW-Authenticate: Bearer";
-    oss << "\r\nContent-Length: " << response.body.size() << "\r\nConnection: close\r\n\r\n"
+    if (response.status == 405) // RFC 9110: name the methods that work
+        oss << "\r\nAllow: GET";
+    // (v3.15.0) Responses carry business and audit data: never cache
+    // them, and never let a browser sniff them into something else.
+    oss << "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff"
+        << "\r\nContent-Length: " << response.body.size() << "\r\nConnection: close\r\n\r\n"
         << response.body;
     return oss.str();
 }
@@ -537,7 +535,134 @@ bool authorized(const std::string &headers, const std::string &expectedToken)
     return timingSafeEqual(value.substr(t), expectedToken);
 }
 
-int serve(RentalManager &manager, int port, const std::string &bindAddress,
+bool isLoopback(unsigned long hostOrder)
+{
+    return (hostOrder >> 24) == 127UL;
+}
+
+bool hostAllowed(const std::string &hostHeader)
+{
+    if (hostHeader.empty())
+        return true; // HTTP/1.0 clients send no Host - nothing to rebind
+    std::string host;
+    for (const char c : hostHeader)
+        host += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::string name;
+    if (host.front() == '[') // IPv6 literal, optional :port after ']'
+    {
+        const std::size_t close = host.find(']');
+        if (close == std::string::npos)
+            return false;
+        name = host.substr(0, close + 1);
+    }
+    else
+    {
+        const std::size_t colon = host.rfind(':');
+        name = colon == std::string::npos ? host : host.substr(0, colon);
+    }
+    if (name == "localhost" || name == "[::1]")
+        return true;
+    unsigned long address = 0;
+    return parseIpv4(name, address) && isLoopback(address);
+}
+
+std::string sanitizeForLog(const std::string &text)
+{
+    std::string out;
+    out.reserve(text.size() < 200 ? text.size() : 200);
+    for (const char c : text)
+    {
+        if (out.size() >= 200)
+        {
+            out += "...";
+            break;
+        }
+        const auto u = static_cast<unsigned char>(c);
+        out += (u < 0x20 || u == 0x7F) ? '?' : c;
+    }
+    return out;
+}
+
+namespace
+{
+
+#ifndef __EMSCRIPTEN__
+#ifdef _WIN32
+using socket_t = SOCKET;
+const socket_t kInvalidSocket = INVALID_SOCKET;
+#define CLOSESOCK closesocket
+#else
+using socket_t = int;
+const socket_t kInvalidSocket = -1;
+#define CLOSESOCK ::close
+#endif
+
+#ifdef MSG_NOSIGNAL
+const int kSendFlags = MSG_NOSIGNAL; // Linux: a vanished peer is EPIPE, not SIGPIPE
+#else
+const int kSendFlags = 0;
+#endif
+
+// The server handles one connection at a time (a local, read-only
+// dashboard API; put a reverse proxy in front of anything exposed), so
+// these bound how long a single slow or silent client can hold it.
+constexpr int kRecvTimeoutSeconds = 2;     // per recv call
+constexpr int kSendTimeoutSeconds = 5;     // per send call
+constexpr int kRequestDeadlineSeconds = 5; // whole header block
+constexpr std::size_t kMaxRequestBytes = 8192;
+
+#ifndef _WIN32
+volatile std::sig_atomic_t g_stopRequested = 0;
+extern "C" void onStopSignal(int)
+{
+    g_stopRequested = 1;
+}
+#endif
+
+/// Per-connection timeouts: one idle client used to block the
+/// single-threaded server for everyone, forever.
+void setTimeouts(socket_t s)
+{
+#ifdef _WIN32
+    const DWORD recvMs = kRecvTimeoutSeconds * 1000;
+    const DWORD sendMs = kSendTimeoutSeconds * 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&recvMs), sizeof recvMs);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&sendMs), sizeof sendMs);
+#else
+    timeval recvTv{};
+    recvTv.tv_sec = kRecvTimeoutSeconds;
+    timeval sendTv{};
+    sendTv.tv_sec = kSendTimeoutSeconds;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &recvTv, sizeof recvTv);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &sendTv, sizeof sendTv);
+#endif
+#ifdef SO_NOSIGPIPE
+    int on = 1; // macOS/BSD: same purpose as MSG_NOSIGNAL
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+}
+
+/// send() may write less than asked (large PNG/PDF bodies on a slow
+/// link); loop until everything is out or the peer is gone.
+bool sendAll(socket_t s, const std::string &data)
+{
+    std::size_t sent = 0;
+    while (sent < data.size())
+    {
+        const std::size_t chunk = std::min<std::size_t>(data.size() - sent, 1U << 20);
+        const int n =
+            static_cast<int>(send(s, data.data() + sent, static_cast<int>(chunk), kSendFlags));
+        if (n <= 0)
+            return false;
+        sent += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+#endif
+
+} // namespace
+
+int serve(const RentalManager &manager, int port, const std::string &bindAddress,
           const std::string &apiToken, std::string &errorOut)
 {
 #ifdef __EMSCRIPTEN__
@@ -556,13 +681,28 @@ int serve(RentalManager &manager, int port, const std::string &bindAddress,
         errorOut = "bind address must be a numeric IPv4 (e.g. 127.0.0.1 or 0.0.0.0)";
         return 1;
     }
+    const bool loopbackOnly = isLoopback(hostOrder);
+    // Open mode on loopback: a malicious web page can still reach the
+    // port through the visitor's browser via DNS rebinding; requiring a
+    // loopback Host header defeats that. With a token, or on a public
+    // bind, the guard is not needed / would break legitimate host names.
+    const bool hostGuard = apiToken.empty() && loopbackOnly;
+
     std::ostringstream banner;
-    banner << "[REST] listening on http://" << bindAddress << ":" << port << " — Ctrl-C to stop\n"
-           << "[REST] auth: "
-           << (apiToken.empty() ? "open (loopback bind)"
-                                : "Bearer token required (GET /health stays open)")
-           << "\n";
+    banner << "[REST] listening on http://" << bindAddress << ":" << port
+           << " — Ctrl-C to stop\n[REST] auth: ";
+    if (!apiToken.empty())
+        banner << "Bearer token required (GET /health stays open)";
+    else if (loopbackOnly)
+        banner << "open, loopback only (requests must name a loopback Host)";
+    else
+        banner << "OPEN on a non-loopback address";
+    banner << "\n";
     std::cout << banner.str();
+    if (apiToken.empty() && !loopbackOnly)
+        std::cerr << "[REST] WARNING: no token - anyone who can reach " << bindAddress << ":"
+                  << port << " can read the fleet, customer and audit data.\n"
+                  << "[REST]          Set CRS_API_TOKEN (or --token) for any non-local use.\n";
 
 #ifdef _WIN32
     WSADATA wsa;
@@ -571,13 +711,23 @@ int serve(RentalManager &manager, int port, const std::string &bindAddress,
         errorOut = "WSAStartup failed";
         return 1;
     }
-#define CLOSESOCK closesocket
 #else
-#define CLOSESOCK ::close
+    // A client that resets mid-response must not kill the process.
+    std::signal(SIGPIPE, SIG_IGN);
+    // SIGINT/SIGTERM end the loop cleanly (docker stop sends SIGTERM to
+    // PID 1, which has no default handler); no SA_RESTART, so a blocked
+    // accept() returns EINTR and the flag is seen at once.
+    g_stopRequested = 0;
+    struct sigaction stop{};
+    stop.sa_handler = onStopSignal;
+    sigemptyset(&stop.sa_mask);
+    stop.sa_flags = 0;
+    sigaction(SIGINT, &stop, nullptr);
+    sigaction(SIGTERM, &stop, nullptr);
 #endif
 
-    const int fd = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));
-    if (fd < 0)
+    const socket_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == kInvalidSocket)
     {
         errorOut = "socket() failed";
         return 1;
@@ -594,7 +744,7 @@ int serve(RentalManager &manager, int port, const std::string &bindAddress,
         CLOSESOCK(fd);
         return 1;
     }
-    if (listen(fd, 8) != 0)
+    if (listen(fd, 16) != 0)
     {
         errorOut = "listen() failed";
         CLOSESOCK(fd);
@@ -603,43 +753,109 @@ int serve(RentalManager &manager, int port, const std::string &bindAddress,
 
     for (;;)
     {
-        const int conn = static_cast<int>(accept(fd, nullptr, nullptr));
-        if (conn < 0)
+#ifndef _WIN32
+        if (g_stopRequested)
+            break;
+#endif
+        const socket_t conn = accept(fd, nullptr, nullptr);
+        if (conn == kInvalidSocket)
+        {
+#ifndef _WIN32
+            if (g_stopRequested)
+                break;
+            if (errno == EINTR)
+                continue;
+#endif
+            // e.g. out of file descriptors: back off instead of spinning
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
             continue;
+        }
+        setTimeouts(conn);
+
+        // Read the header block under a total deadline: per-call
+        // timeouts alone let a client trickle one byte every few
+        // seconds and hold the server for hours.
         std::string request;
-        char buf[1024];
-        while (request.find("\r\n\r\n") == std::string::npos && request.size() < 8192)
+        bool complete = false;
+        bool tooLarge = false;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(kRequestDeadlineSeconds);
+        char buf[2048];
+        for (;;)
         {
             const int got = static_cast<int>(recv(conn, buf, sizeof buf, 0));
             if (got <= 0)
                 break;
             request.append(buf, static_cast<std::size_t>(got));
+            if (request.find("\r\n\r\n") != std::string::npos)
+            {
+                complete = true;
+                break;
+            }
+            if (request.size() > kMaxRequestBytes)
+            {
+                tooLarge = true;
+                break;
+            }
+            if (std::chrono::steady_clock::now() > deadline)
+                break;
         }
+        if (request.empty())
+        {
+            CLOSESOCK(conn); // connected and said nothing (TCP probe)
+            continue;
+        }
+
         const std::size_t lineEnd = request.find("\r\n");
-        const std::string line =
-            request.substr(0, lineEnd == std::string::npos ? request.size() : lineEnd);
-        const Request req = parseRequestLine(line);
+        const Request req =
+            parseRequestLine(request.substr(0, lineEnd == std::string::npos ? 0 : lineEnd));
         Response resp;
-        if (req.method.empty())
+        if (tooLarge)
+            resp = errorJson(431, "request headers too large");
+        else if (!complete)
+            resp = errorJson(408, "request incomplete or too slow");
+        else if (req.method.empty())
             resp = errorJson(400, "malformed request");
         else if (req.method != "GET")
             resp = errorJson(405, "read-only API: GET only");
+        else if (hostGuard && !hostAllowed(headerValue(request, "Host")))
+            resp = errorJson(403, "Host not allowed: open mode only answers loopback names "
+                                  "(DNS-rebinding guard); use http://127.0.0.1:" +
+                                      std::to_string(port) + " or set a token");
         else if (!apiToken.empty() && req.path != "/health" && !authorized(request, apiToken))
             resp = errorJson(401, "missing or invalid bearer token");
         else
-            resp = routeGet(manager, req.path, req.query);
-        const std::string reply = httpResponse(resp);
-        send(conn, reply.data(), static_cast<int>(reply.size()), 0);
+        {
+            try
+            {
+                resp = routeGet(manager, req.path, req.query);
+            }
+            catch (const std::exception &)
+            {
+                resp = errorJson(500, "internal error");
+            }
+            catch (...)
+            {
+                resp = errorJson(500, "internal error");
+            }
+        }
+        sendAll(conn, httpResponse(resp));
         CLOSESOCK(conn);
-        std::printf("[REST] %s %s -> %d\n", req.method.c_str(), req.path.c_str(), resp.status);
+        // The path is URL-decoded: %0a or %1b must not reach the
+        // operator's terminal as a fake log line or an escape sequence.
+        std::printf("[REST] %s %s -> %d\n",
+                    sanitizeForLog(req.method.empty() ? "-" : req.method).c_str(),
+                    sanitizeForLog(req.path.empty() ? "-" : req.path).c_str(), resp.status);
         std::fflush(stdout);
     }
+
+    std::printf("[REST] shutting down\n");
+    std::fflush(stdout);
+    CLOSESOCK(fd);
 #ifdef _WIN32
     WSACleanup();
-#undef CLOSESOCK
-#else
-#undef CLOSESOCK
 #endif
+    return 0;
 #endif
 }
 

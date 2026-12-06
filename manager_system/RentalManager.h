@@ -172,6 +172,11 @@ class RentalManager
     bool addCar(Car *car);
 
     Car *searchCar(const std::string &name);
+
+    /// Read-only lookup for const callers such as the REST router,
+    /// which works on a `const RentalManager &` so the network layer
+    /// cannot mutate state even by accident (v3.15.0).
+    const Car *findCar(const std::string &name) const;
     std::vector<Car *> findCarsByBrand(const std::string &brand) const;
 
     /// Cars that can be booked right now (status Available or
@@ -247,6 +252,14 @@ class RentalManager
     /// right now (delivered, not yet returned) never reminds; its
     /// later series occurrences do. Non-customers hold no pickups.
     std::vector<PickupReminder> upcomingPickups(int horizonDays, int today) const;
+
+    /// (v3.15.0) The front desk's view of the same reminders: every
+    /// queued pickup fleet-wide within `horizonDays` of `today`,
+    /// soonest first (car name breaks ties). The booking that is out
+    /// right now is excluded. Gated by HANDLE_DELIVERIES; the REST
+    /// /pickups endpoint uses it - before, it called the customer-only
+    /// view without a session and always answered an empty list.
+    std::vector<PickupReminder> upcomingPickupsFleet(int horizonDays, int today) const;
 
     /// (v3.2.0) Move one of the logged-in customer's still-queued
     /// bookings to a new window: the booking is lifted out of the

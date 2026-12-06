@@ -2093,6 +2093,10 @@ int main(int argc, char *argv[])
                      "                 narrated, no typing (fresh in-memory fleet)\n"
                      "  --serve [port] read-only REST API over the loaded data\n"
                      "                 (default port 8080, binds 127.0.0.1)\n"
+                     "  --bind ADDR    REST listen address (numeric IPv4)\n"
+                     "  --token SECRET require 'Authorization: Bearer SECRET'\n"
+                     "                 (prefer the CRS_API_TOKEN environment\n"
+                     "                 variable: arguments show up in `ps`)\n"
                      "\n"
                      "Plain output also follows the NO_COLOR environment\n"
                      "variable (no-color.org).\n"
@@ -2185,9 +2189,24 @@ int main(int argc, char *argv[])
             std::cout << red(L("  --serve and --demo cannot be combined.\n"));
             return 1;
         }
+        // (v3.15.0) The token may come from the environment: a --token
+        // argument is visible to every local user through `ps` and
+        // /proc/<pid>/cmdline, an environment variable is not.
+        std::string apiToken = opts.apiToken;
+        if (apiToken.empty())
+            if (const char *fromEnv = std::getenv("CRS_API_TOKEN"))
+                apiToken = fromEnv;
+        if (apiToken.size() > 512)
+        {
+            std::cerr << "car_rental: CRS_API_TOKEN must be 1..512 bytes\n";
+            return 1;
+        }
+        if (!apiToken.empty() && apiToken.size() < 16)
+            std::cerr << "car_rental: warning: the API token is shorter than 16 characters "
+                         "and easy to guess - use e.g. `openssl rand -hex 32`\n";
         std::string serveError;
         const int serveExit =
-            rest::serve(system, opts.servePort, opts.bindAddress, opts.apiToken, serveError);
+            rest::serve(system, opts.servePort, opts.bindAddress, apiToken, serveError);
         if (serveExit != 0)
             std::cerr << "car_rental: " << serveError << "\n";
         return serveExit == 0 ? 0 : 1;

@@ -14,7 +14,7 @@
  *    GET /stats                     FleetStats + waitlist depth
  *    GET /loyalty                   the program snapshot
  *    GET /audit?limit=N             newest audit entries (cap 500)
- *    GET /pickups?days=N            upcoming pickups (1..30)
+ *    GET /pickups?days=N            upcoming pickups fleet-wide (1..30)
  *    GET /monthly?year=Y&month=M    the monthly report
  *    GET /reports/monthly.png?year=Y&month=M   monthly as image
  *    GET /reports/loyalty.png       the loyalty raster as image
@@ -36,7 +36,16 @@
  *      WWW-Authenticate: Bearer challenge;
  *    - runs with NO logged-in session, and the facade's permission
  *      gates pass through exactly in that programmatic mode — the
- *      same lane the JSON/CSV exports use;
+ *      same lane the JSON/CSV exports use. The router takes a
+ *      `const RentalManager &` (v3.15.0), so the network layer cannot
+ *      call a mutating facade method even by mistake;
+ *    - hardened socket loop (v3.15.0): per-call I/O timeouts plus a
+ *      10 s deadline for the header block (one idle client used to
+ *      block everyone), partial sends retried, SIGPIPE ignored,
+ *      route exceptions answered with 500, request lines sanitised
+ *      before they reach the log, no-store / nosniff headers, and in
+ *      open loopback mode a Host-header check against DNS rebinding;
+ *      SIGINT / SIGTERM stop the server cleanly (docker stop);
  *    - the WebAssembly build has no sockets: serve() reports it is
  *      unavailable there (parse/route still compile and are tested).
  * ============================================================
@@ -96,12 +105,27 @@ struct Response
 };
 
 /// The pure router: every GET endpoint, no sockets involved.
-Response routeGet(RentalManager &manager, const std::string &path, const std::string &query);
+Response routeGet(const RentalManager &manager, const std::string &path, const std::string &query);
+
+/// True for a 127.0.0.0/8 address (host byte order). (v3.15.0)
+bool isLoopback(unsigned long hostOrder);
+
+/// DNS-rebinding guard used in open loopback mode: the Host header
+/// must name a loopback host - localhost, [::1] or 127.x.x.x, with an
+/// optional port. An absent header (HTTP/1.0) passes. (v3.15.0)
+bool hostAllowed(const std::string &hostHeader);
+
+/// Control characters become '?' and the text is capped at 200 bytes,
+/// so a decoded request path cannot forge log lines or emit terminal
+/// escape sequences. (v3.15.0)
+std::string sanitizeForLog(const std::string &text);
 
 /// Serialise a Response as a full HTTP/1.1 reply.
 std::string httpResponse(const Response &response);
 
-int serve(RentalManager &manager, int port, const std::string &bindAddress,
+/// Run the server until SIGINT/SIGTERM (POSIX) - returns 0 then, 1 with
+/// a reason in `errorOut` when it cannot start.
+int serve(const RentalManager &manager, int port, const std::string &bindAddress,
           const std::string &apiToken, std::string &errorOut);
 
 } // namespace rest

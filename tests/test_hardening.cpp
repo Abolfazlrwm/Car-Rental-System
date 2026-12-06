@@ -824,6 +824,76 @@ void testBookingRuleFixes()
     }
 }
 
+/* ============================================================
+ *  REST router and server helpers
+ * ============================================================ */
+void testRestHardening()
+{
+    std::string err;
+    RentalManager m;
+    m.seedDemoData();
+    const int today = Date::todaySerial();
+    CHECK(m.login("ali", "customer123"));
+    CHECK(m.makeReservation("Quick R", today + 1, today + 2, err));
+    CHECK(m.makeReservation("Dena Plus", today + 3, today + 3, err));
+    CHECK(m.makeReservation("Benz C200", today + 20, today + 21, err)); // outside 7 days
+    m.logout(); // a server never has a session
+
+    // /pickups answered an empty list on v3.14.0 (customer-only view).
+    const RentalManager &readOnly = m; // the router only needs const access
+    rest::Response r = rest::routeGet(readOnly, "/pickups", "days=7");
+    CHECK_EQ(r.status, 200);
+    CHECK(r.body.find("\"count\":2") != std::string::npos);
+    CHECK(r.body.find("\"car\":\"Quick R\"") != std::string::npos);
+    CHECK(r.body.find("\"car\":\"Benz C200\"") == std::string::npos);
+    CHECK(r.body.find("\"id\":1") != std::string::npos);
+    CHECK(r.body.find("ali") == std::string::npos); // no customer names on this endpoint
+    CHECK(rest::routeGet(readOnly, "/pickups", "days=30").body.find("\"count\":3") !=
+          std::string::npos);
+
+    // Strict query numbers: std::stoi used to read "1e3" as 1.
+    CHECK_EQ(rest::routeGet(readOnly, "/audit", "limit=1e3").status, 400);
+    CHECK_EQ(rest::routeGet(readOnly, "/pickups", "days=7abc").status, 400);
+    CHECK_EQ(rest::routeGet(readOnly, "/monthly", "year=2026x&month=11").status, 400);
+    CHECK_EQ(rest::routeGet(readOnly, "/monthly", "year=2026&month=11").status, 200);
+    CHECK_EQ(rest::routeGet(readOnly, "/audit", "limit=5").status, 200);
+
+    // Headers: no caching of business data, no MIME sniffing, Allow on 405.
+    rest::Response notAllowed;
+    notAllowed.status = 405;
+    const std::string wire = rest::httpResponse(notAllowed);
+    CHECK(wire.find("Allow: GET") != std::string::npos);
+    CHECK(wire.find("Cache-Control: no-store") != std::string::npos);
+    CHECK(wire.find("X-Content-Type-Options: nosniff") != std::string::npos);
+    rest::Response failed;
+    failed.status = 500;
+    CHECK(rest::httpResponse(failed).find("500 Internal Server Error") != std::string::npos);
+
+    // DNS-rebinding guard for open loopback mode.
+    CHECK(rest::hostAllowed(""));
+    CHECK(rest::hostAllowed("127.0.0.1:8080"));
+    CHECK(rest::hostAllowed("localhost"));
+    CHECK(rest::hostAllowed("LOCALHOST:9000"));
+    CHECK(rest::hostAllowed("[::1]:8080"));
+    CHECK(rest::hostAllowed("127.8.9.10"));
+    CHECK(!rest::hostAllowed("evil.example.com"));
+    CHECK(!rest::hostAllowed("evil.example.com:8080"));
+    CHECK(!rest::hostAllowed("127.0.0.1.evil.com"));
+    CHECK(!rest::hostAllowed("localhost.evil.com:8080"));
+    CHECK(!rest::hostAllowed("10.0.0.5:8080"));
+    CHECK(!rest::hostAllowed("[::1"));
+
+    unsigned long address = 0;
+    CHECK(rest::parseIpv4("127.0.0.1", address) && rest::isLoopback(address));
+    CHECK(rest::parseIpv4("0.0.0.0", address) && !rest::isLoopback(address));
+
+    // Log sanitising: a decoded %0a or %1b cannot reach the console raw.
+    CHECK_EQ(rest::sanitizeForLog("/cars/x\n[REST] GET /admin -> 200"),
+             std::string("/cars/x?[REST] GET /admin -> 200"));
+    CHECK_EQ(rest::sanitizeForLog("\x1b[2J"), std::string("?[2J"));
+    CHECK(rest::sanitizeForLog(std::string(1000, 'a')).size() <= 203);
+}
+
 } // namespace
 
 void runHardeningSuites()
@@ -835,4 +905,5 @@ void runHardeningSuites()
     runSuite("v3.15 authentication hardening", testAuthenticationHardening);
     runSuite("v3.15 access control at the facade", testFacadeAccessControl);
     runSuite("v3.15 booking rule fixes", testBookingRuleFixes);
+    runSuite("v3.15 REST hardening", testRestHardening);
 }

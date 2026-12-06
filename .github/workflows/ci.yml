@@ -96,7 +96,16 @@ jobs:
           curl -fsS http://127.0.0.1:8199/health | grep -q '"ok"'
           curl -fsS http://127.0.0.1:8199/cars | grep -q '"count"'
           curl -fsS "http://127.0.0.1:8199/monthly?year=2026&month=11" | grep -q '"month"'
+          # v3.15.0 hardening: a DNS-rebinding Host is refused in open
+          # loopback mode, an idle client cannot stall the server, and
+          # SIGTERM stops it cleanly (exit 0, as docker stop expects).
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example.com' \
+                  http://127.0.0.1:8199/cars)" = 403
+          exec 3<>/dev/tcp/127.0.0.1/8199
+          curl -fsS --max-time 10 http://127.0.0.1:8199/health | grep -q '"ok"'
+          exec 3>&-
           kill %1
+          wait %1
 
   # The README promises Linux | macOS | Windows — prove all three.
   cross-platform:
