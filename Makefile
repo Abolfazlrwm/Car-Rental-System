@@ -13,7 +13,9 @@
 
 CXX      ?= g++
 CXXFLAGS ?= -std=c++17 -Wall -Wextra -O2
-SRC       = mainApp.cpp manager_system/SHA256.cpp manager_system/User.cpp \
+# Every module except the console entry point — one list, shared by the
+# app, the tests, the sanitizer build and the WebAssembly targets.
+CORE_SRC  = manager_system/SHA256.cpp manager_system/User.cpp \
             manager_system/Car.cpp manager_system/Reservation.cpp \
             manager_system/Date.cpp manager_system/I18n.cpp \
             manager_system/Png.cpp manager_system/Pdf.cpp manager_system/RestServer.cpp \
@@ -21,14 +23,8 @@ SRC       = mainApp.cpp manager_system/SHA256.cpp manager_system/User.cpp \
             manager_system/JsonExport.cpp manager_system/Analytics.cpp \
             manager_system/AuditLog.cpp manager_system/WaitlistEntry.cpp \
             manager_system/RentalHistory.cpp manager_system/MonthlyReport.cpp
-TEST_SRC  = tests/test_main.cpp manager_system/SHA256.cpp manager_system/User.cpp \
-            manager_system/Car.cpp manager_system/Reservation.cpp \
-            manager_system/Date.cpp manager_system/I18n.cpp \
-            manager_system/Png.cpp manager_system/Pdf.cpp manager_system/RestServer.cpp \
-            manager_system/RentalManager.cpp \
-            manager_system/JsonExport.cpp manager_system/Analytics.cpp \
-            manager_system/AuditLog.cpp manager_system/WaitlistEntry.cpp \
-            manager_system/RentalHistory.cpp manager_system/MonthlyReport.cpp
+SRC       = mainApp.cpp $(CORE_SRC)
+TEST_SRC  = tests/test_main.cpp $(CORE_SRC)
 BENCH_SRC = benchmarks/bench_containers.cpp
 
 all: car_rental unit_tests
