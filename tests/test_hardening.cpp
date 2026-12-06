@@ -22,6 +22,8 @@
 #include "../manager_system/AtomicFile.h"
 #include "../manager_system/Csv.h"
 #include "../manager_system/Date.h"
+#include "../manager_system/Permissions.h"
+#include "../manager_system/Recurring.h"
 #include "../manager_system/RentalManager.h"
 #include "../manager_system/RestServer.h"
 #include "../manager_system/User.h"
@@ -461,6 +463,9 @@ void testPersistenceHardening()
         CHECK(m.loadData(dir));
         CHECK(m.lastLoadReport().clean());
         CHECK(m.login("sam", "crlf-pass"));
+        // The review list is manager data; a customer session sees nothing.
+        CHECK(m.customersWithExpiringLicenses(0, 1000000).empty());
+        m.logout();
         int expiry = 0;
         CHECK(Date::parseISO("2031-05-06", expiry));
         // The trailing '\r' used to make the license column unparseable.
@@ -629,6 +634,196 @@ void testAuthenticationHardening()
     removeTree(base);
 }
 
+/* ============================================================
+ *  Access control at the facade + booking business rules
+ * ============================================================ */
+void testFacadeAccessControl()
+{
+    std::string err;
+    const std::string base = scratchDir("crs_rbac_hardening");
+    removeTree(base);
+
+    // Each privileged operation, attempted from a CUSTOMER session: all
+    // of these succeeded on v3.14.0 because the facade never checked.
+    RentalManager m;
+    m.seedDemoData();
+    CHECK(m.login("ali", "customer123"));
+    const int today = Date::todaySerial();
+    CHECK(m.makeReservation("Quick R", today + 1, today + 2, err));
+
+    const std::size_t before = m.auditLog().size();
+    CHECK(!m.addCar(new Car("Stolen GT", "X", 10.0), err)); // deleted, not leaked
+    CHECK(m.searchCar("Stolen GT") == nullptr);
+    CHECK(!m.sendToMaintenance("Dena Plus"));
+    CHECK(!m.recordMaintenance("Dena Plus", "2026-11-01", "fake", 1.0, err));
+    CHECK(!m.deliverCar("Quick R", err));
+    CHECK(!m.returnCar("Quick R", today + 1, err));
+    CHECK(!m.backupDataFiles(base, base + "/b", err));
+    CHECK(m.customersWithExpiringLicenses(0, 1000000).empty());
+    CHECK(m.recentAuditEntries(10).empty());
+    CHECK(m.searchCar("Dena Plus")->status() == CarStatus::Available);
+    CHECK(m.searchCar("Quick R")->status() == CarStatus::Reserved);
+
+    // Every refusal is in the trail, attributed and explained.
+    const std::vector<AuditEntry> trail = m.auditLog().all();
+    std::size_t denials = 0;
+    for (std::size_t i = before; i < trail.size(); ++i)
+        if (!trail[i].allowed && trail[i].actor == "ali")
+            ++denials;
+    CHECK_EQ(denials, std::size_t(8)); // one per refused call above
+    CHECK(trail.back().detail.find("view-audit-log") != std::string::npos);
+    m.logout();
+
+    // Staff: the front-desk trio works, fleet and data management do not.
+    CHECK(m.login("sara", "staff123"));
+    CHECK(m.deliverCar("Quick R", err));
+    CHECK(m.returnCar("Quick R", today + 2, err));
+    CHECK(m.sendToMaintenance("Dena Plus"));
+    CHECK(m.finishMaintenance("Dena Plus"));
+    CHECK(!m.addCar(new Car("Staff Car", "X", 10.0), err));
+    CHECK(!m.backupDataFiles(base, base + "/b", err));
+    CHECK(m.recentAuditEntries(5).empty());
+    m.logout();
+
+    // Managers hold every key.
+    CHECK(m.login("admin", "manager123"));
+    CHECK(m.addCar(new Car("Manager Car", "X", 10.0), err));
+    CHECK(m.saveData(base));
+    CHECK(m.backupDataFiles(base, base + "/b", err));
+    CHECK_EQ(m.recentAuditEntries(5).size(), std::size_t(5));
+    CHECK(rolePermissions("Manager").size() == 9);
+    CHECK(std::string(permissionName(Permission::MANAGE_FLEET)) == "manage-fleet");
+    CHECK(std::string(permissionName(Permission::MANAGE_DATA)) == "manage-data");
+    CHECK(!roleHasPermission("Staff", Permission::MANAGE_FLEET));
+    m.logout();
+    removeTree(base);
+}
+
+void testBookingRuleFixes()
+{
+    std::string err;
+    const int today = Date::todaySerial();
+
+    // ---- License checks cover moves, series moves and waitlists ------
+    {
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.setCustomerLicenseExpiry("ali", today + 10, err));
+        CHECK(m.login("ali", "customer123"));
+        CHECK(m.makeReservation("Quick R", today + 2, today + 4, err));
+        // Direct booking past the expiry: refused (v3.12 behaviour).
+        CHECK(!m.makeReservation("Dena Plus", today + 20, today + 22, err));
+        // Moving the valid booking past the expiry used to succeed.
+        const int id = m.myReservations().front()->id();
+        CHECK(!m.rescheduleReservation(id, today + 20, today + 25, today, err));
+        CHECK(err.find("license") != std::string::npos);
+        CHECK(m.myReservations().front()->startDate() == today + 2);          // untouched
+        CHECK(m.rescheduleReservation(id, today + 3, today + 5, today, err)); // inside: fine
+
+        // Series: created inside the window, then shifted out of it.
+        int seriesId = 0;
+        CHECK(m.makeRecurringReservation("Samand LX", today + 1, today + 1, RecurrencePlan::Weekly,
+                                         2, seriesId, err));
+        CHECK(m.rescheduleSeries(seriesId, today + 30, today, err) == 0);
+        CHECK(err.find("license") != std::string::npos);
+
+        // Waitlist: a wish that ends after the expiry is refused up front.
+        m.logout();
+        CHECK(m.registerCustomer("neda", "pass-neda1"));
+        CHECK(m.login("neda", "pass-neda1"));
+        CHECK(m.makeReservation("Benz C200", today + 5, today + 9, err));
+        m.logout();
+        CHECK(m.login("ali", "customer123"));
+        CHECK(!m.joinWaitlist("Benz C200", today + 6, today + 12, err)); // ends after expiry
+        CHECK(err.find("license") != std::string::npos);
+        CHECK(m.joinWaitlist("Benz C200", today + 6, today + 8, err)); // ends before it
+        m.logout();
+    }
+
+    // ---- Waitlist promotion skips wishes the license no longer covers -
+    {
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.registerCustomer("neda", "pass-neda1"));
+        CHECK(m.registerCustomer("omid", "pass-omid1"));
+        CHECK(m.login("neda", "pass-neda1"));
+        CHECK(m.makeReservation("Pride 131", today + 1, today + 3, err));
+        m.logout();
+        CHECK(m.login("ali", "customer123"));
+        CHECK(m.joinWaitlist("Pride 131", today + 2, today + 4, err)); // first in line
+        m.logout();
+        CHECK(m.login("omid", "pass-omid1"));
+        CHECK(m.joinWaitlist("Pride 131", today + 2, today + 5, err)); // second
+        m.logout();
+        // ali's license lapses while he waits.
+        CHECK(m.setCustomerLicenseExpiry("ali", today + 3, err));
+        CHECK(m.login("sara", "staff123"));
+        CHECK(m.deliverCar("Pride 131", err));
+        CHECK(m.returnCar("Pride 131", today + 3, err)); // frees the window
+        const Car *pride = m.searchCar("Pride 131");
+        CHECK(pride->currentReservation() != nullptr);
+        CHECK(pride->currentReservation()->customer()->username() == "omid");
+        CHECK_EQ(pride->waitlistCount(), std::size_t(1)); // ali's wish waits on
+        m.logout();
+    }
+
+    // ---- Renewal: only an overlapping booking blocks it ---------------
+    {
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.registerCustomer("neda", "pass-neda1"));
+        CHECK(m.login("ali", "customer123"));
+        CHECK(m.makeReservation("Quick R", today, today + 2, err));
+        m.logout();
+        CHECK(m.login("neda", "pass-neda1"));
+        CHECK(m.makeReservation("Quick R", today + 60, today + 62, err)); // months later
+        m.logout();
+        CHECK(m.login("sara", "staff123"));
+        CHECK(m.deliverCar("Quick R", err));
+        m.logout();
+        CHECK(m.login("ali", "customer123"));
+        CHECK(!m.renewRental("Quick R", 0, err));
+        CHECK(!m.renewRental("Quick R", RentalManager::MAX_RENEWAL_DAYS + 1, err));
+        CHECK(m.renewRental("Quick R", 3, err)); // refused on v3.14.0
+        CHECK_EQ(m.auditLog().all().back().action, std::string("rental.renewed"));
+        CHECK_EQ(m.searchCar("Quick R")->currentReservation()->endDate(), today + 5);
+        CHECK(!m.renewRental("Quick R", 60, err)); // would run into neda's booking
+        CHECK(err.find(Date::toISO(today + 59)) != std::string::npos); // latest return
+        CHECK_EQ(m.searchCar("Quick R")->currentReservation()->endDate(), today + 5);
+        m.logout();
+    }
+
+    // ---- serveWaitlist names the customer it actually booked ----------
+    {
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.registerCustomer("neda", "pass-neda1"));
+        CHECK(m.login("ali", "customer123"));
+        CHECK(m.makeReservation("Tucson 2023", today + 1, today + 2, err)); // earliest
+        CHECK(m.makeReservation("Tucson 2023", today + 6, today + 8, err));
+        m.logout();
+        CHECK(m.login("neda", "pass-neda1"));
+        CHECK(m.joinWaitlist("Tucson 2023", today + 7, today + 9, err));
+        m.logout();
+        CHECK(m.login("ali", "customer123"));
+        const int laterId = m.myReservations().back()->id();
+        CHECK(m.rescheduleReservation(laterId, today + 12, today + 13, today, err)); // frees 6..8
+        m.logout();
+        CHECK(m.login("sara", "staff123"));
+        std::string who;
+        CHECK(m.serveWaitlist("Tucson 2023", err, who));
+        CHECK_EQ(who, std::string("neda")); // v3.14 printed "ali" (earliest booking)
+        m.logout();
+    }
+
+    // ---- Recurring series stay inside the representable calendar ------
+    {
+        std::vector<int> starts;
+        CHECK(!buildSeriesStarts(RecurrencePlan::Weekly, Date::MAX_SERIAL - 10, 3, 3, starts));
+        CHECK(buildSeriesStarts(RecurrencePlan::Weekly, Date::MAX_SERIAL - 20, 3, 3, starts));
+    }
+}
+
 } // namespace
 
 void runHardeningSuites()
@@ -638,4 +833,6 @@ void runHardeningSuites()
     runSuite("v3.15 atomic file writes", testAtomicFileWrites);
     runSuite("v3.15 persistence hardening", testPersistenceHardening);
     runSuite("v3.15 authentication hardening", testAuthenticationHardening);
+    runSuite("v3.15 access control at the facade", testFacadeAccessControl);
+    runSuite("v3.15 booking rule fixes", testBookingRuleFixes);
 }

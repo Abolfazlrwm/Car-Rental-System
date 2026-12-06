@@ -270,9 +270,15 @@ class RentalManager
     /// zero with the reason in `errorOut`.
     int rescheduleSeries(int seriesId, int newNextStart, int today, std::string &errorOut);
 
-    /// Extend the customer's active rental. Fails when the car is not
-    /// currently rented by them or later bookings would be pushed.
+    /// Extend the customer's active rental by 1..365 days. Fails when
+    /// the car is not currently rented by them, when the extension
+    /// would overlap another customer's booking (v3.15.0: a booking
+    /// months later no longer blocks a one-day extension), or when the
+    /// license would expire first. Audited as `rental.renewed`.
     bool renewRental(const std::string &carName, int extraDays, std::string &errorOut);
+
+    /// Longest single extension renewRental() accepts.
+    static constexpr int MAX_RENEWAL_DAYS = 365;
 
     /// Pay off the logged-in customer's balance. Returns the paid amount
     /// (-1 when the user is not a customer).
@@ -300,7 +306,10 @@ class RentalManager
 
     /// Front-desk action (HANDLE_DELIVERIES permission): book the
     /// best-fitting waitlisted wish of a car right now. Fails when
-    /// no queued wish fits the schedule yet.
+    /// no queued wish fits the schedule yet. `customerOut` names the
+    /// customer who got the booking (v3.15.0 - the console used to
+    /// print whoever held the car's EARLIEST booking instead).
+    bool serveWaitlist(const std::string &carName, std::string &errorOut, std::string &customerOut);
     bool serveWaitlist(const std::string &carName, std::string &errorOut);
 
     /// Customers currently waiting fleet-wide (stats + dashboard).
@@ -448,8 +457,14 @@ class RentalManager
     /// Append-only trail of privileged actions, permission denials
     /// and login events (oldest first). The facade records the
     /// entries itself — feature code cannot forget to log — and
-    /// the trail round-trips through data/audit_log.csv.
+    /// the trail round-trips through data/audit_log.csv. Raw access
+    /// for the programmatic lane (exports, REST, autosave).
     const AuditLog &auditLog() const { return auditLog_; }
+
+    /// The newest `n` entries for an interactive viewer - gated by
+    /// VIEW_AUDIT_LOG (v3.15.0: the permission existed in the matrix
+    /// but nothing checked it). Empty, and audited, when denied.
+    std::vector<AuditEntry> recentAuditEntries(std::size_t n) const;
 
     /* ---------------- Permissions (v2.5.0) ---------------- */
 

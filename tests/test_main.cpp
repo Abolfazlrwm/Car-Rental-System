@@ -606,36 +606,56 @@ static void testRentalManagerReservations()
 
     // REGRESSION: renewRental used to print "extended" and change nothing.
     CHECK(!m.renewRental("Benz C200", 2, err)); // not rented yet
-    CHECK(!m.deliverCar("Benz C200", err) ? false : true);
-    CHECK(benz->status() == CarStatus::Rented);
 
-    // Second booking exists -> renewal must be refused (queue discipline)
+    // (v3.15.0) Hand-overs and returns are front-desk work. A customer
+    // session is refused at the facade - before, any customer could
+    // process their own return through the API and skip the late fee.
+    CHECK(!m.deliverCar("Benz C200", err));
+    CHECK(benz->status() == CarStatus::Reserved);
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
+    CHECK(m.deliverCar("Benz C200", err));
+    CHECK(benz->status() == CarStatus::Rented);
+    m.logout();
+    CHECK(m.login("ali", "customer123"));
+
+    // The next booking (10..12) starts the day after this return, so a
+    // 2-day extension would overlap it and must be refused.
     CHECK(!m.renewRental("Benz C200", 2, err));
     CHECK_EQ(benz->currentReservation()->endDate(), 9); // unchanged
 
     // REGRESSION: income was booked TWICE (on reservation AND on return).
-    CHECK_EQ(benz->totalIncome(), 0.0);      // nothing earned at booking time!
+    CHECK_EQ(benz->totalIncome(), 0.0);       // nothing earned at booking time!
+    CHECK(!m.returnCar("Benz C200", 9, err)); // not by the customer
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
     CHECK(m.returnCar("Benz C200", 9, err)); // on-time return
     // ali is a seeded Silver member: 5 days x 180 = 900, less the
     // 3% long-rental AND 3% Silver rates stacked -> 846.81, no
     // penalty.                                     (v3.0.0)
     CHECK(approx(benz->totalIncome(), 846.81));
+    m.logout();
+    CHECK(m.login("ali", "customer123"));
 
     // Customer is charged and can pay.
     CHECK(approx(m.currentCustomerBalance(), 846.81));
     CHECK(m.myReservations().size() == 1); // the 10..12 booking remains
     CHECK(approx(m.payBill(), 846.81));
     CHECK(approx(m.currentCustomerBalance(), 0.0));
+    CHECK_EQ(m.auditLog().all().back().action, std::string("bill.paid")); // (v3.15.0)
 
     // Late return: deliver next booking (10..12), return on day 15.
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
     CHECK(m.deliverCar("Benz C200", err));
+    CHECK(!m.returnCar("Benz C200", 9, err)); // before the pickup day: refused
     CHECK(m.returnCar("Benz C200", 15, err));
     // 3 days x 180 = 540 -> 508.09 after the 3% + 3% stack, + 3 late
     // days x 180 x 1.5 = 810 (never discounted) -> 1318.09.
     //                                     (v3.0.0)
     CHECK(approx(benz->totalIncome(), 846.81 + 1318.086));
     CHECK(benz->status() == CarStatus::Available);
-    CHECK(!m.isLoggedIn() || m.currentUserRole() == "Customer");
+    CHECK(m.currentUserRole() == "Staff");
 }
 
 static void testRentalManagerFleetAndMaintenance()
@@ -1777,7 +1797,8 @@ static void testPermissions()
 {
     // Managers hold the whole matrix, staff the front-desk trio,
     // customers (and unknown roles) nothing at all.
-    CHECK_EQ(rolePermissions("Manager").size(), std::size_t(7));
+    // (v3.15.0) manage-fleet and manage-data joined the manager's set.
+    CHECK_EQ(rolePermissions("Manager").size(), std::size_t(9));
     CHECK_EQ(rolePermissions("Staff").size(), std::size_t(3));
     CHECK(rolePermissions("Customer").empty());
     CHECK(rolePermissions("ghost").empty());
@@ -2081,8 +2102,14 @@ static void testRentalManagerWaitlist()
     // Two wishes on two cars; the earliest pickup lists first even
     // though it was joined later.
     CHECK(m.joinWaitlist("Pride 131", s1 + 1, s1 + 3, err)); // wish #2
-    m.sendToMaintenance("Samand LX");                        // a serviced car is wish-worthy
-    CHECK(m.joinWaitlist("Samand LX", s1, s1 + 1, err));     // wish #3
+    // (v3.15.0) maintenance transitions are staff work, not a customer's.
+    CHECK(!m.sendToMaintenance("Samand LX"));
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
+    CHECK(m.sendToMaintenance("Samand LX")); // a serviced car is wish-worthy
+    m.logout();
+    CHECK(m.login("behnam", "pass1234"));
+    CHECK(m.joinWaitlist("Samand LX", s1, s1 + 1, err)); // wish #3
     CHECK(m.totalWaitlisted() == std::size_t(2));
     CHECK(m.myWaitlist().size() == std::size_t(2));
     CHECK(m.myWaitlist().front()->startDate() == s1); // Samand wish
@@ -2108,13 +2135,13 @@ static void testRentalManagerWaitlist()
     m.logout();
 
     /* ---- auto-promotion on return ---- */
-    m.login("ali", "customer123");
+    m.login("sara", "staff123");
     CHECK(m.deliverCar("Pride 131", err)); // ali drives off with his booking
     m.logout();
     m.login("parisa", "pass1234");
     CHECK(m.joinWaitlist("Pride 131", s1 + 1, s1 + 3, err)); // wish #4
     m.logout();
-    m.login("ali", "customer123");
+    m.login("sara", "staff123");
     CHECK(m.returnCar("Pride 131", s1 + 2, err)); // on-time return frees it
     m.logout();
     {
@@ -2143,6 +2170,8 @@ static void testRentalManagerWaitlist()
     /* ---- manual serve of the wish the auto pass left behind ---- */
     m.login("ali", "customer123");
     CHECK(m.makeReservation("Benz C200", s1, s1 + 4, err));
+    m.logout();
+    m.login("sara", "staff123");
     CHECK(m.deliverCar("Benz C200", err)); // Benz is out with ali now
     m.logout();
     m.login("parisa", "pass1234");
@@ -2151,7 +2180,7 @@ static void testRentalManagerWaitlist()
     m.login("behnam", "pass1234");
     CHECK(m.joinWaitlist("Benz C200", s1 + 6, s1 + 7, err)); // wish #6
     m.logout();
-    m.login("ali", "customer123");
+    m.login("sara", "staff123");
     CHECK(m.returnCar("Benz C200", s1 + 4, err)); // auto-books parisa ONLY
     {
         Car *car = m.searchCar("Benz C200");

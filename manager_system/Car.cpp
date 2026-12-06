@@ -120,18 +120,20 @@ void Car::enqueueWaitlistEntry(WaitlistEntry *e)
     waitlist_.insert(e);
 }
 
-WaitlistEntry *Car::takeBestWaitlistEntry()
+WaitlistEntry *
+Car::takeBestWaitlistEntry(const std::function<bool(const WaitlistEntry *)> &eligible)
 {
     // Drain in priority order: the first wish whose range does not
-    // clash with the booked schedule wins; everything else goes
-    // back into the heap. Same O(n) rebuild trick as
-    // dropReservation() — the queue is tiny at front-desk scale.
+    // clash with the booked schedule (and that the facade still
+    // considers eligible) wins; everything else goes back into the
+    // heap. Same O(n) rebuild trick as dropReservation() — the queue
+    // is tiny at front-desk scale.
     std::vector<WaitlistEntry *> rest;
     WaitlistEntry *best = nullptr;
     while (!waitlist_.empty())
     {
         WaitlistEntry *e = waitlist_.extractMin();
-        if (!best && !hasOverlap(e->startDate(), e->endDate()))
+        if (!best && !hasOverlap(e->startDate(), e->endDate()) && (!eligible || eligible(e)))
             best = e;
         else
             rest.push_back(e);

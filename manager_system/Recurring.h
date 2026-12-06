@@ -123,8 +123,8 @@ inline bool buildSeriesStarts(RecurrencePlan plan, int firstStart, int durationD
     for (int i = 0; i < occurrences; ++i)
     {
         const int start = occurrenceStart(plan, firstStart, i);
-        if (start < Date::MIN_SERIAL)
-            return false;
+        if (start < Date::MIN_SERIAL || start > Date::MAX_SERIAL - (durationDays - 1))
+            return false; // (v3.15.0) every occurrence must end by 9999-12-31
         if (i > 0 && start <= starts[static_cast<std::size_t>(i - 1)] + durationDays - 1)
             return false; // self-overlap: previous rental is still out
         starts.push_back(start);

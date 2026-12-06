@@ -138,9 +138,12 @@ class Car
 
     /// Remove and RETURN the highest-priority wish whose desired
     /// range still fits the schedule (no overlap with queued
-    /// bookings). Wishes that do not fit stay queued. nullptr when
-    /// nothing fits. Ownership of the entry moves to the caller.
-    WaitlistEntry *takeBestWaitlistEntry();
+    /// bookings) and passes `eligible` when one is given (v3.15.0:
+    /// the facade re-checks the driving license). Wishes that do not
+    /// qualify stay queued. nullptr when nothing qualifies. Ownership
+    /// of the entry moves to the caller.
+    WaitlistEntry *
+    takeBestWaitlistEntry(const std::function<bool(const WaitlistEntry *)> &eligible = nullptr);
 
     /// Remove every wish filed by `username` and hand the entries
     /// back (caller deletes them). Empty when they wait for nothing.

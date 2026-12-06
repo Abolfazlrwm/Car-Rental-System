@@ -899,6 +899,12 @@ static void customerMenu(RentalManager &system, bool &running)
             return;
         if (!readDate(L("  End date   (YYYY-MM-DD): "), end))
             return;
+        if (start < Date::todaySerial())
+        {
+            // (v3.15.0) The desk cannot hand out a car in the past.
+            std::cout << red(L("  The pickup date has already passed - choose today or later.\n"));
+            break;
+        }
 
         // (v3.0.0) Optional recurrence: a series books the same car
         // and duration again one plan step later, as many times as
@@ -1002,6 +1008,11 @@ static void customerMenu(RentalManager &system, bool &running)
             return;
         if (!readDate(L("  Desired end   (YYYY-MM-DD): "), end))
             return;
+        if (start < Date::todaySerial())
+        {
+            std::cout << red(L("  The pickup date has already passed - choose today or later.\n"));
+            break;
+        }
         if (system.joinWaitlist(name, start, end, error))
             std::cout << green(L("  You are on the waitlist for \"") + name +
                                L("\". We book you automatically when it frees up.\n"));
@@ -1299,13 +1310,9 @@ static void staffMenu(RentalManager &system, bool &running)
         std::string name, error;
         if (!readToken(L("  Car name: "), name))
             return;
-        if (system.serveWaitlist(name, error))
-        {
-            Car *car = system.searchCar(name);
-            const Reservation *r = car ? car->currentReservation() : nullptr;
-            std::string who = r ? r->customer()->username() : "?";
+        std::string who;
+        if (system.serveWaitlist(name, error, who))
             std::cout << green(L("  Booked ") + who + L(" from the waitlist.\n"));
-        }
         else
             std::cout << red(L("  Serve failed: ") + error + "\n");
         break;
@@ -1502,7 +1509,7 @@ static void renderDashboard(const RentalManager &system)
  * ============================================================ */
 static void printAuditLog(const RentalManager &system)
 {
-    const std::vector<AuditEntry> tail = system.auditLog().recent(15);
+    const std::vector<AuditEntry> tail = system.recentAuditEntries(15);
     if (tail.empty())
     {
         std::cout << yellow(L("  The audit trail is empty.\n"));

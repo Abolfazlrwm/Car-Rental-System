@@ -84,6 +84,13 @@ void RentalManager::audit(const std::string &action, const std::string &detail, 
                      allowed);
 }
 
+std::vector<AuditEntry> RentalManager::recentAuditEntries(std::size_t n) const
+{
+    if (!permitted(Permission::VIEW_AUDIT_LOG, "audit.view"))
+        return {};
+    return auditLog_.recent(n);
+}
+
 bool RentalManager::hasPermission(Permission p) const
 {
     return currentUser_ && roleHasPermission(currentUser_->role(), p);
@@ -320,6 +327,12 @@ bool RentalManager::addCar(Car *car, std::string &errorOut)
         errorOut = "No car given.";
         return false;
     }
+    if (!permitted(Permission::MANAGE_FLEET, "car.added"))
+    {
+        errorOut = "Only managers can add cars.";
+        delete car; // ownership was handed over - refuse without leaking
+        return false;
+    }
     const bool valid = validation::isValidLabel(car->name(), "Car name", errorOut) &&
                        validation::isValidLabel(car->brand(), "Brand", errorOut) &&
                        validation::isValidDailyRate(car->pricePerDay(), errorOut);
@@ -457,6 +470,8 @@ std::vector<Car *> RentalManager::findAvailableCars(int start, int end) const
 
 bool RentalManager::sendToMaintenance(const std::string &carName)
 {
+    if (!permitted(Permission::SEND_MAINTENANCE, "maintenance.sent"))
+        return false;
     Car *car = searchCar(carName);
     if (!car)
         return false;
@@ -470,6 +485,8 @@ bool RentalManager::sendToMaintenance(const std::string &carName)
 
 bool RentalManager::finishMaintenance(const std::string &carName)
 {
+    if (!permitted(Permission::SEND_MAINTENANCE, "maintenance.finished"))
+        return false;
     Car *car = searchCar(carName);
     if (!car || car->status() != CarStatus::Maintenance)
         return false;
@@ -781,6 +798,16 @@ bool RentalManager::rescheduleReservation(int reservationId, int newStart, int n
         errorOut = "That pickup day has passed - talk to the desk.";
         return false;
     }
+    // (v3.15.0) A move is a new commitment: the recorded license must
+    // outlast the NEW return day, exactly like a fresh booking. Before,
+    // booking short and moving past the expiry bypassed the check.
+    const LicenseState lic = checkLicense(customer->licenseExpiry(), newEnd);
+    if (lic != LicenseState::Valid && lic != LicenseState::NotRecorded)
+    {
+        errorOut = licenseRefusalText(*customer, newEnd);
+        audit("license.blocked", customer->username() + " " + owner->name());
+        return false;
+    }
 
     // Lift the booking out first: its OLD slot must not stand in
     // the way of its own new dates. A refusal restores it untouched.
@@ -863,6 +890,24 @@ int RentalManager::rescheduleSeries(int seriesId, int newNextStart, int today,
         return 0;
     }
 
+    // (v3.15.0) The license must outlast the LAST shifted occurrence,
+    // the same rule series creation applies.
+    int shiftedEnd = 0;
+    for (const Occurrence &o : occs)
+        shiftedEnd = std::max(shiftedEnd, o.r->endDate() + delta);
+    if (shiftedEnd > Date::MAX_SERIAL)
+    {
+        errorOut = "That move runs past the last supported date (9999-12-31).";
+        return 0;
+    }
+    const LicenseState lic = checkLicense(customer->licenseExpiry(), shiftedEnd);
+    if (lic != LicenseState::Valid && lic != LicenseState::NotRecorded)
+    {
+        errorOut = licenseRefusalText(*customer, shiftedEnd);
+        audit("license.blocked", customer->username() + " series #" + std::to_string(seriesId));
+        return 0;
+    }
+
     // Atomic move, same discipline as series creation: lift every
     // occurrence out BEFORE checking, and when any shifted window
     // clashes, put every one of them back untouched.
@@ -903,9 +948,14 @@ int RentalManager::rescheduleSeries(int seriesId, int newNextStart, int today,
 bool RentalManager::renewRental(const std::string &carName, int extraDays, std::string &errorOut)
 {
     Customer *customer = asCustomer();
-    if (!customer || extraDays < 1)
+    if (!customer)
     {
-        errorOut = "Invalid renewal request.";
+        errorOut = "Only logged-in customers can renew a rental.";
+        return false;
+    }
+    if (extraDays < 1 || extraDays > MAX_RENEWAL_DAYS)
+    {
+        errorOut = "A renewal adds 1 to " + std::to_string(MAX_RENEWAL_DAYS) + " days.";
         return false;
     }
 
@@ -922,14 +972,34 @@ bool RentalManager::renewRental(const std::string &carName, int extraDays, std::
         errorOut = "This rental does not belong to you.";
         return false;
     }
-    if (car->reservationCount() > 1)
+
+    const int extendedEnd = current->endDate() + extraDays;
+    if (extendedEnd > Date::MAX_SERIAL)
     {
-        errorOut = "Cannot renew: other bookings are waiting for this car.";
+        errorOut = "That renewal runs past the last supported date (9999-12-31).";
+        return false;
+    }
+
+    // (v3.15.0) Only a booking INSIDE the extension window blocks it.
+    // Before, any other queued booking refused the renewal - a booking
+    // two months out blocked a one-day extension.
+    const Reservation *clash = nullptr;
+    car->forEachReservation(
+        [&](const Reservation *r)
+        {
+            if (r != current && !clash &&
+                Reservation::rangesOverlap(current->endDate() + 1, extendedEnd, r->startDate(),
+                                           r->endDate()))
+                clash = r;
+        });
+    if (clash)
+    {
+        errorOut = "Cannot renew: the car is booked from " + Date::toISO(clash->startDate()) +
+                   " - the latest possible return is " + Date::toISO(clash->startDate() - 1) + ".";
         return false;
     }
 
     // (v3.12.0) The extension must also stay inside the license.
-    const int extendedEnd = current->endDate() + extraDays;
     const LicenseState lic = checkLicense(customer->licenseExpiry(), extendedEnd);
     if (lic != LicenseState::Valid && lic != LicenseState::NotRecorded)
     {
@@ -940,6 +1010,8 @@ bool RentalManager::renewRental(const std::string &carName, int extraDays, std::
 
     // FIX: the original printed "extended" but never touched the dates.
     current->extendEndDate(extraDays);
+    audit("rental.renewed",
+          carName + " +" + std::to_string(extraDays) + " day(s) -> " + Date::toISO(extendedEnd));
     return true;
 }
 
@@ -988,6 +1060,8 @@ std::vector<const Customer *> RentalManager::customersWithExpiringLicenses(int t
                                                                            int horizonDays) const
 {
     std::vector<const Customer *> out;
+    if (!permitted(Permission::MANAGE_USERS, "license.review"))
+        return out; // personal data: manager eyes only
     forEachCustomerSorted(
         [&](const Customer *c)
         {
@@ -1044,6 +1118,11 @@ std::vector<Car *> RentalManager::serviceDueFleet() const
 bool RentalManager::backupDataFiles(const std::string &dataDir, const std::string &backupDir,
                                     std::string &errorOut) const
 {
+    if (!permitted(Permission::MANAGE_DATA, "data.backup"))
+    {
+        errorOut = "Only managers can back up the data files.";
+        return false;
+    }
     std::error_code ec;
     std::filesystem::create_directories(backupDir, ec);
     if (ec)
@@ -1090,6 +1169,13 @@ double RentalManager::payBill()
         return -1.0;
     double amount = customer->balance();
     customer->payBalance();
+    if (amount > 0.0)
+    {
+        // (v3.15.0) Money movements belong in the trail too.
+        std::ostringstream paid;
+        paid << std::fixed << std::setprecision(2) << amount;
+        audit("bill.paid", customer->username() + " " + paid.str());
+    }
     return amount;
 }
 
@@ -1129,6 +1215,15 @@ bool RentalManager::joinWaitlist(const std::string &carName, int startDate, int 
     if (car->isAvailableForBooking() && !car->hasOverlap(startDate, endDate))
     {
         errorOut = "The car is bookable for that range - make a reservation instead.";
+        return false;
+    }
+    // (v3.15.0) A wish auto-books later, so it must satisfy the same
+    // license rule a direct booking would.
+    const LicenseState lic = checkLicense(customer->licenseExpiry(), endDate);
+    if (lic != LicenseState::Valid && lic != LicenseState::NotRecorded)
+    {
+        errorOut = licenseRefusalText(*customer, endDate);
+        audit("license.blocked", customer->username() + " " + carName + " (waitlist)");
         return false;
     }
     // One open wish per customer and car: overlapping duplicates
@@ -1210,10 +1305,15 @@ std::vector<WaitlistEntry *> RentalManager::myWaitlist() const
     return result;
 }
 
-bool RentalManager::serveWaitlist(const std::string &carName, std::string &errorOut)
+bool RentalManager::serveWaitlist(const std::string &carName, std::string &errorOut,
+                                  std::string &customerOut)
 {
+    customerOut.clear();
     if (!permitted(Permission::HANDLE_DELIVERIES, "waitlist.served"))
+    {
+        errorOut = "Only staff and managers can serve the waitlist.";
         return false;
+    }
 
     Car *car = searchCar(carName);
     if (!car)
@@ -1227,7 +1327,12 @@ bool RentalManager::serveWaitlist(const std::string &carName, std::string &error
         return false;
     }
 
-    WaitlistEntry *wish = car->takeBestWaitlistEntry();
+    WaitlistEntry *wish = car->takeBestWaitlistEntry(
+        [](const WaitlistEntry *e)
+        {
+            const LicenseState lic = checkLicense(e->customer()->licenseExpiry(), e->endDate());
+            return lic == LicenseState::Valid || lic == LicenseState::NotRecorded;
+        });
     if (!wish)
     {
         errorOut = "No waitlisted wish fits the car's schedule right now.";
@@ -1235,10 +1340,17 @@ bool RentalManager::serveWaitlist(const std::string &carName, std::string &error
     }
 
     Reservation *booking = bookWaitlistEntry(car, wish);
-    audit("waitlist.served", carName + " -> " + booking->customer()->username() + " " +
+    customerOut = booking->customer()->username();
+    audit("waitlist.served", carName + " -> " + customerOut + " " +
                                  Date::toISO(booking->startDate()) + ".." +
                                  Date::toISO(booking->endDate()));
     return true;
+}
+
+bool RentalManager::serveWaitlist(const std::string &carName, std::string &errorOut)
+{
+    std::string ignored;
+    return serveWaitlist(carName, errorOut, ignored);
 }
 
 std::size_t RentalManager::totalWaitlisted() const
@@ -1381,7 +1493,15 @@ void RentalManager::tryPromoteWaitlist(Car *car)
     if (!car || car->status() == CarStatus::Maintenance)
         return;
 
-    WaitlistEntry *wish = car->takeBestWaitlistEntry();
+    // (v3.15.0) Licenses can lapse while a wish waits: an ineligible
+    // wish stays queued (a renewed license makes it bookable again)
+    // instead of turning into a booking the desk would have refused.
+    WaitlistEntry *wish = car->takeBestWaitlistEntry(
+        [](const WaitlistEntry *e)
+        {
+            const LicenseState lic = checkLicense(e->customer()->licenseExpiry(), e->endDate());
+            return lic == LicenseState::Valid || lic == LicenseState::NotRecorded;
+        });
     if (!wish)
         return;
 
@@ -1397,6 +1517,11 @@ void RentalManager::tryPromoteWaitlist(Car *car)
 
 bool RentalManager::deliverCar(const std::string &carName, std::string &errorOut)
 {
+    if (!permitted(Permission::HANDLE_DELIVERIES, "car.delivered"))
+    {
+        errorOut = "Only staff and managers can hand over cars.";
+        return false;
+    }
     Car *car = searchCar(carName);
     if (!car)
     {
@@ -1429,6 +1554,13 @@ bool RentalManager::deliverCar(const std::string &carName, std::string &errorOut
 bool RentalManager::returnCar(const std::string &carName, int actualReturnDay,
                               std::string &errorOut)
 {
+    // A customer able to call this could return their own car "on time"
+    // and skip the late fee - before v3.15.0 nothing stopped them here.
+    if (!permitted(Permission::PROCESS_RETURNS, "car.returned"))
+    {
+        errorOut = "Only staff and managers can process returns.";
+        return false;
+    }
     Car *car = searchCar(carName);
     if (!car || car->status() != CarStatus::Rented)
     {
@@ -1440,6 +1572,12 @@ bool RentalManager::returnCar(const std::string &carName, int actualReturnDay,
     if (!res)
     {
         errorOut = "No active reservation found (data inconsistency).";
+        return false;
+    }
+    if (actualReturnDay < res->startDate() || actualReturnDay > Date::MAX_SERIAL)
+    {
+        errorOut = "Return date cannot be before the rental started (" +
+                   Date::toISO(res->startDate()) + ").";
         return false;
     }
 
@@ -1525,6 +1663,11 @@ bool RentalManager::recordMaintenance(const std::string &carName, const std::str
                                       const std::string &description, double cost,
                                       std::string &errorOut)
 {
+    if (!permitted(Permission::SEND_MAINTENANCE, "maintenance.logged"))
+    {
+        errorOut = "Only staff and managers can log maintenance.";
+        return false;
+    }
     Car *car = searchCar(carName);
     if (!car)
     {
@@ -1600,6 +1743,8 @@ bool RentalManager::exportMonthlyReport(int year, int month, const std::string &
 
 void RentalManager::printIncomeReport() const
 {
+    if (!permitted(Permission::VIEW_ANALYTICS, "report.income"))
+        return;
     double totalIncome = 0.0, totalCosts = 0.0;
     std::cout << L("\n  ----------------- INCOME REPORT -----------------\n");
     std::cout << "  " << std::left << std::setw(16) << L("CAR") << std::right << std::setw(12)
