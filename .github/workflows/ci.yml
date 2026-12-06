@@ -188,7 +188,7 @@ jobs:
   # The version declared in CHANGELOG.md (release notes) must match the
   # project() version, CITATION.cff and the --version output of the app.
   versions:
-    name: Version declarations agree
+    name: Version declarations agree + i18n complete
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -196,6 +196,12 @@ jobs:
 
       - name: check_versions.sh
         run: bash scripts/check_versions.sh
+
+      # v3.15.0: every UI string and menu label must have a Persian
+      # translation (the manager menu silently fell back to English for
+      # three releases before this check existed).
+      - name: Persian translations complete
+        run: python3 scripts/check_i18n.py
 
   # Unit-test coverage with gcovr on a Debug + --coverage build; publishes
   # a Cobertura XML artifact and prints the per-file summary into the job

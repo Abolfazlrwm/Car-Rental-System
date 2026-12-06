@@ -51,6 +51,7 @@
 #include "../manager_system/I18n.h"
 #include "../manager_system/JsonExport.h"
 #include "../manager_system/Loyalty.h"
+#include "../manager_system/Menus.h"
 #include "../manager_system/Pdf.h"
 #include "../manager_system/Permissions.h"
 #include "../manager_system/Png.h"
@@ -3720,79 +3721,28 @@ static void testI18n()
     CHECK(!i18n::setLangByName("de"));
     CHECK(i18n::lang() == i18n::Lang::Fa);
 
-    // (v3.7.0 regression net) the v3.6.0 byte-splitter could swallow a
-    // space at a chunk boundary, corrupting long table keys so the big
-    // menus silently fell back to English — pin their FA lookups.
-    CHECK(strcmp(i18n::tr("  1. View fleet\n"
-                          "  2. Search car by name\n"
-                          "  3. My reservations\n"
-                          "  4. Make a reservation\n"
-                          "  5. Find cars free for a date range\n"
-                          "  6. Join a waitlist\n"
-                          "  7. My waitlist (leave)\n"
-                          "  8. Renew a rental\n"
-                          "  9. Pay my bill\n"
-                          " 10. My loyalty card\n"
-                          " 11. Redeem points on my bill\n"
-                          " 12. Logout\n"
-                          " 13. Change a booking (move dates)\n"),
-                 "  1. View fleet\n"
-                 "  2. Search car by name\n"
-                 "  3. My reservations\n"
-                 "  4. Make a reservation\n"
-                 "  5. Find cars free for a date range\n"
-                 "  6. Join a waitlist\n"
-                 "  7. My waitlist (leave)\n"
-                 "  8. Renew a rental\n"
-                 "  9. Pay my bill\n"
-                 " 10. My loyalty card\n"
-                 " 11. Redeem points on my bill\n"
-                 " 12. Logout\n"
-                 " 13. Change a booking (move dates)\n") != 0);
-    CHECK(strcmp(i18n::tr("  1. View fleet\n  2. Search car by name\n"
-                          "  3. Deliver car to customer\n"
-                          "  4. Process car return (with penalty)\n"
-                          "  5. Send car to maintenance\n"
-                          "  6. Finish maintenance\n"
-                          "  7. Show maintenance history\n"
-                          "  8. Serve waitlist now\n  9. Logout\n"),
-                 "  1. View fleet\n  2. Search car by name\n"
-                 "  3. Deliver car to customer\n"
-                 "  4. Process car return (with penalty)\n"
-                 "  5. Send car to maintenance\n"
-                 "  6. Finish maintenance\n"
-                 "  7. Show maintenance history\n"
-                 "  8. Serve waitlist now\n  9. Logout\n") != 0);
-    CHECK(strcmp(i18n::tr("  1. Add car\n  2. View fleet (insertion order)\n"
-                          "  3. View fleet (sorted by name - AVL index)\n"
-                          "  4. Search fleet by keyword\n  5. Fleet statistics\n"
-                          "  6. Fleet analytics dashboard\n"
-                          "  7. Audit log (who did what)\n"
-                          "  8. Loyalty program overview\n  9. Income report\n"
-                          " 10. Export CSV & JSON reports\n 11. Block user\n"
-                          " 12. Unblock user\n 13. Create staff account\n"
-                          " 14. Save data to disk\n 15. Save & logout\n"
-                          " 16. Exit program\n"
-                          " 17. Monthly report (revenue & bookings)\n"
-                          " 18. Save monthly report as PNG\n"
-                          " 19. Save loyalty overview as PNG\n"
-                          " 20. Save analytics dashboard as PNG\n"
-                          " 21. Save all three reports as one PDF\n"),
-                 "  1. Add car\n  2. View fleet (insertion order)\n"
-                 "  3. View fleet (sorted by name - AVL index)\n"
-                 "  4. Search fleet by keyword\n  5. Fleet statistics\n"
-                 "  6. Fleet analytics dashboard\n"
-                 "  7. Audit log (who did what)\n"
-                 "  8. Loyalty program overview\n  9. Income report\n"
-                 " 10. Export CSV & JSON reports\n 11. Block user\n"
-                 " 12. Unblock user\n 13. Create staff account\n"
-                 " 14. Save data to disk\n 15. Save & logout\n"
-                 " 16. Exit program\n"
-                 " 17. Monthly report (revenue & bookings)\n"
-                 " 18. Save monthly report as PNG\n"
-                 " 19. Save loyalty overview as PNG\n"
-                 " 20. Save analytics dashboard as PNG\n"
-                 " 21. Save all three reports as one PDF\n") != 0);
+    // (v3.15.0) Menus are translated label by label. The v3.7.0 net
+    // pinned three whole-menu keys - and kept passing while the real
+    // manager menu fell back to English after options 22-24 were
+    // appended to it. Now every heading and label of every menu must
+    // translate, so a new option can never drop a menu to English.
+    const auto allTranslated = [](const auto &items)
+    {
+        for (const menus::Item &item : items)
+            if (strcmp(i18n::tr(item.label), item.label) == 0 ||
+                strcmp(i18n::tr(item.group), item.group) == 0)
+                return false;
+        return true;
+    };
+    CHECK(allTranslated(menus::kCustomer));
+    CHECK(allTranslated(menus::kStaff));
+    CHECK(allTranslated(menus::kManager));
+    CHECK(strcmp(i18n::tr("Driving licenses (review & record)"),
+                 "\u06af\u0648\u0627\u0647\u06cc\u0646\u0627\u0645\u0647\u200c\u0647\u0627 "
+                 "(\u0628\u0627\u0632\u0628\u06cc\u0646\u06cc \u0648 \u062b\u0628\u062a)") == 0);
+    CHECK_EQ(menus::maxNumber(menus::kManager), 29);
+    CHECK_EQ(menus::maxNumber(menus::kCustomer), 15);
+    CHECK_EQ(menus::maxNumber(menus::kStaff), 10);
 
     // Persistence round-trip through ./data/lang.txt.
     std::filesystem::create_directories("data");
