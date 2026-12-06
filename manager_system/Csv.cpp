@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <sstream>
 
 namespace csv
 {
@@ -96,16 +97,27 @@ std::string formatMoney(double value)
     return formatNumber(std::round(value * 100.0) / 100.0);
 }
 
+/// Trim ASCII whitespace by moving pointers - no copy (these run for
+/// every numeric field of every row on load).
+static void trimBounds(const char *&begin, const char *&end)
+{
+    while (begin < end && isAsciiSpace(*begin))
+        ++begin;
+    while (end > begin && isAsciiSpace(end[-1]))
+        --end;
+}
+
 bool parseInt(const std::string &text, int &out)
 {
-    const std::string s = trimmed(text);
-    if (s.empty())
+    const char *begin = text.c_str();
+    const char *end = begin + text.size();
+    trimBounds(begin, end);
+    if (begin == end)
         return false;
-    const char *begin = s.c_str();
-    char *end = nullptr;
+    char *stop = nullptr;
     errno = 0;
-    const long long value = std::strtoll(begin, &end, 10);
-    if (end != begin + s.size() || errno == ERANGE || value < INT_MIN || value > INT_MAX)
+    const long long value = std::strtoll(begin, &stop, 10);
+    if (stop != end || errno == ERANGE || value < INT_MIN || value > INT_MAX)
         return false;
     out = static_cast<int>(value);
     return true;
@@ -113,39 +125,37 @@ bool parseInt(const std::string &text, int &out)
 
 bool parseDouble(const std::string &text, double &out)
 {
-    const std::string s = trimmed(text);
-    if (s.empty())
+    const char *begin = text.c_str();
+    const char *end = begin + text.size();
+    trimBounds(begin, end);
+    if (begin == end)
         return false;
-    const char *begin = s.c_str();
-    char *end = nullptr;
+    char *stop = nullptr;
     errno = 0;
-    const double value = std::strtod(begin, &end);
-    if (end != begin + s.size() || errno == ERANGE || !std::isfinite(value))
+    const double value = std::strtod(begin, &stop);
+    if (stop != end || errno == ERANGE || !std::isfinite(value))
         return false;
     out = value;
     return true;
 }
 
+Reader::Reader(std::istream &in)
+{
+    // Bulk read through the stream buffer (an istreambuf_iterator copy
+    // appends one character at a time).
+    std::ostringstream all;
+    all << in.rdbuf();
+    buffer_ = all.str();
+    // Tolerate a UTF-8 byte-order mark (spreadsheet "Save as CSV UTF-8").
+    if (buffer_.compare(0, 3, "\xEF\xBB\xBF") == 0)
+        pos_ = 3;
+}
+
 bool Reader::next(std::vector<std::string> &fields)
 {
     fields.clear();
-    int c = in_.get();
-
-    // Tolerate a UTF-8 byte-order mark (spreadsheet "Save as CSV UTF-8").
-    if (atStart_)
-    {
-        atStart_ = false;
-        if (c == 0xEF && in_.peek() == 0xBB)
-        {
-            in_.get();
-            if (in_.peek() == 0xBF)
-            {
-                in_.get();
-                c = in_.get();
-            }
-        }
-    }
-    if (c == std::char_traits<char>::eof())
+    const std::size_t n = buffer_.size();
+    if (pos_ >= n)
         return false;
 
     ++line_;
@@ -155,23 +165,17 @@ bool Reader::next(std::vector<std::string> &fields)
     bool inQuotes = false;
     bool afterQuote = false; // the current field was quoted and closed
 
-    for (;; c = in_.get())
+    while (pos_ < n)
     {
-        if (c == std::char_traits<char>::eof())
-        {
-            fields.push_back(field); // unterminated quote: keep what we have
-            return true;
-        }
-        const char ch = static_cast<char>(c);
-
+        const char ch = buffer_[pos_++];
         if (inQuotes)
         {
             if (ch == '"')
             {
-                if (in_.peek() == '"')
+                if (pos_ < n && buffer_[pos_] == '"')
                 {
                     field += '"';
-                    in_.get();
+                    ++pos_;
                 }
                 else
                 {
@@ -187,10 +191,9 @@ bool Reader::next(std::vector<std::string> &fields)
             }
             continue;
         }
-
         if (ch == '\r')
         {
-            if (in_.peek() == '\n')
+            if (pos_ < n && buffer_[pos_] == '\n')
                 continue;            // CRLF: the LF ends the record
             fields.push_back(field); // lone CR (classic Mac) ends it too
             return true;
@@ -214,6 +217,8 @@ bool Reader::next(std::vector<std::string> &fields)
         }
         field += ch; // lenient: stray quotes inside a bare field stay literal
     }
+    fields.push_back(field); // last record without a final newline (or unterminated quote)
+    return true;
 }
 
 bool isBlankRecord(const std::vector<std::string> &fields)

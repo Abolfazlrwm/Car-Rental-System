@@ -72,11 +72,13 @@ bool parseInt(const std::string &text, int &out);
 /// trailing garbage.
 bool parseDouble(const std::string &text, double &out);
 
-/// Streaming RFC 4180 record reader.
+/// RFC 4180 record reader. The whole input is taken into memory once
+/// (data files are small) and parsed by index - per-character
+/// istream::get() calls made a 10,000-row load measurably slower.
 class Reader
 {
   public:
-    explicit Reader(std::istream &in) : in_(in) {}
+    explicit Reader(std::istream &in);
 
     /// Read the next record into `fields`. Returns false at end of
     /// input. An empty physical line yields one empty field.
@@ -86,10 +88,10 @@ class Reader
     std::size_t recordLine() const { return recordLine_; }
 
   private:
-    std::istream &in_;
+    std::string buffer_;
+    std::size_t pos_ = 0;
     std::size_t line_ = 0;
     std::size_t recordLine_ = 0;
-    bool atStart_ = true;
 };
 
 /// True when a record carries no data (an empty or blank line).

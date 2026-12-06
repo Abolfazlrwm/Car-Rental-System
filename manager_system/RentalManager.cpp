@@ -2591,7 +2591,9 @@ void RentalManager::loadReservations(const std::string &path)
         return;
     csv::Reader reader(file);
     std::vector<std::string> f;
-    std::vector<int> seenIds;
+    // Ids seen so far: the project's own hash table keeps the duplicate
+    // check O(1) per row (a linear scan made a 10k-row load quadratic).
+    HashTable<int, char> seenIds;
     reader.next(f); // header
     while (reader.next(f))
     {
@@ -2612,7 +2614,7 @@ void RentalManager::loadReservations(const std::string &path)
             noteLoadProblem("reservations.csv", line, "bad id " + showField(f[0]), true);
             continue;
         }
-        if (std::find(seenIds.begin(), seenIds.end(), id) != seenIds.end())
+        if (seenIds.contains(id))
         {
             noteLoadProblem("reservations.csv", line, "duplicate id " + showField(f[0]), true);
             continue;
@@ -2668,7 +2670,7 @@ void RentalManager::loadReservations(const std::string &path)
             new Reservation(static_cast<Customer *>(*userSlot), car, id, requestTime, start, end);
         r->setSeriesId(seriesId);
         car->reinsertReservation(r);
-        seenIds.push_back(id);
+        seenIds.insert(id, 1);
         reservationCounter_ = std::max(reservationCounter_, id);
         seriesCounter_ = std::max(seriesCounter_, seriesId);
     }
