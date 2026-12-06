@@ -388,9 +388,9 @@ EM_JS(int, web_store_count, (), {
 
 // clang-format on
 
-/// The six state files, mirrored into browser storage.
-static const char *const kWebStoreFiles[] = {"users.csv",    "cars.csv",      "reservations.csv",
-                                             "waitlist.csv", "audit_log.csv", "rental_history.csv"};
+/// The state files, mirrored into browser storage - the same list
+/// saveData() writes (v3.15.0: shared, so maintenance.csv is included).
+static const auto &kWebStoreFiles = kStateFiles;
 
 /// Mirror data/*.csv into localStorage after every successful save.
 static void webStoreSync()
