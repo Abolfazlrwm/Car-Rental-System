@@ -72,6 +72,7 @@ class Car
     const std::string &name() const { return name_; }
     const std::string &brand() const { return brand_; }
     double pricePerDay() const { return pricePerDay_; }
+    void setPricePerDay(double rate) { pricePerDay_ = rate; } // facade validates (v3.15.0)
     CarStatus status() const { return status_; }
     void setStatus(CarStatus s) { status_ = s; }
     bool isAvailableForBooking() const

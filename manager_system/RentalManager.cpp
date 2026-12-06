@@ -317,6 +317,138 @@ bool RentalManager::isUserBlocked(const std::string &username) const
 }
 
 /* ============================================================
+ *  Passwords & the user directory (v3.15.0)
+ * ============================================================ */
+
+bool RentalManager::changePassword(const std::string &currentPassword,
+                                   const std::string &newPassword, std::string &errorOut)
+{
+    User *user = currentUser_;
+    if (!user)
+    {
+        errorOut = "Log in first.";
+        return false;
+    }
+    if (!user->verifyPassword(currentPassword))
+    {
+        // Same brute-force guard as the login screen: an unattended
+        // session must not become an unlimited password oracle.
+        user->registerFailedLogin();
+        audit("password.change", "wrong current password", false);
+        if (user->isBlocked())
+        {
+            audit("account.autoblock", user->username() + " after 3 failed attempts", false);
+            currentUser_ = nullptr;
+            errorOut =
+                "Wrong current password - the account is now locked; a manager can unlock it.";
+            return false;
+        }
+        errorOut = "The current password is wrong.";
+        return false;
+    }
+    if (!validation::isValidPassword(newPassword, errorOut))
+        return false;
+    if (newPassword == currentPassword)
+    {
+        errorOut = "The new password must differ from the current one.";
+        return false;
+    }
+    user->resetFailedLogins();
+    user->setPassword(newPassword);
+    audit("password.changed", user->username());
+    return true;
+}
+
+bool RentalManager::setNewPassword(User *user, const std::string &newPassword,
+                                   const std::string &action, const std::string &note,
+                                   std::string &errorOut)
+{
+    if (!validation::isValidPassword(newPassword, errorOut))
+        return false;
+    user->setPassword(newPassword);
+    const bool wasBlocked = user->isBlocked();
+    user->unblock(); // also clears the failed-login counter
+    audit(action, user->username() + note + (wasBlocked ? " (account unlocked)" : ""));
+    return true;
+}
+
+bool RentalManager::resetUserPassword(const std::string &username, const std::string &newPassword,
+                                      std::string &errorOut)
+{
+    if (!permitted(Permission::MANAGE_USERS, "password.reset"))
+    {
+        errorOut = "Only managers can reset passwords.";
+        return false;
+    }
+    User **slot = userIndex_.find(username);
+    if (!slot)
+    {
+        errorOut = "No such user.";
+        return false;
+    }
+    if (*slot == currentUser_)
+    {
+        errorOut = "Use 'Change my password' for your own account.";
+        return false;
+    }
+    return setNewPassword(*slot, newPassword, "password.reset", "", errorOut);
+}
+
+bool RentalManager::recoverAccount(const std::string &username, const std::string &newPassword,
+                                   std::string &errorOut)
+{
+    if (currentUser_)
+    {
+        errorOut = "Recovery runs offline only - log out first.";
+        return false;
+    }
+    User **slot = userIndex_.find(username);
+    if (!slot)
+    {
+        errorOut = "No such user.";
+        return false;
+    }
+    return setNewPassword(*slot, newPassword, "password.recovered", " (offline --reset-password)",
+                          errorOut);
+}
+
+std::vector<UserSummary> RentalManager::userDirectory() const
+{
+    std::vector<UserSummary> rows;
+    if (!permitted(Permission::MANAGE_USERS, "user.directory"))
+        return rows;
+    userIndex_.forEach(
+        [&](const std::string &, User *u)
+        {
+            UserSummary row;
+            row.username = u->username();
+            row.role = u->role();
+            row.blocked = u->isBlocked();
+            row.failedLogins = u->failedLogins();
+            if (u->role() == "Customer")
+            {
+                const Customer *c = static_cast<const Customer *>(u);
+                row.balance = c->balance();
+                row.tier = tierForLifetimePoints(c->lifetimePoints());
+                row.licenseExpiry = c->licenseExpiry();
+            }
+            rows.push_back(row);
+        });
+    auto rank = [](const std::string &role)
+    {
+        return role == "Manager" ? 0 : role == "Staff" ? 1 : 2;
+    };
+    std::sort(rows.begin(), rows.end(),
+              [&](const UserSummary &a, const UserSummary &b)
+              {
+                  if (rank(a.role) != rank(b.role))
+                      return rank(a.role) < rank(b.role);
+                  return a.username < b.username;
+              });
+    return rows;
+}
+
+/* ============================================================
  *  Fleet management
  * ============================================================ */
 
@@ -472,6 +604,91 @@ std::vector<Car *> RentalManager::findAvailableCars(int start, int end) const
                 out.push_back(car);
         });
     return out;
+}
+
+void RentalManager::refreshAfterRemoval(Car *car)
+{
+    if (car->status() == CarStatus::Available || car->status() == CarStatus::Reserved)
+        car->refreshStatus();
+}
+
+bool RentalManager::updateCarPrice(const std::string &carName, double newRate,
+                                   std::string &errorOut)
+{
+    if (!permitted(Permission::MANAGE_FLEET, "car.repriced"))
+    {
+        errorOut = "Only managers can change daily rates.";
+        return false;
+    }
+    Car *car = searchCar(carName);
+    if (!car)
+    {
+        errorOut = "Car not found.";
+        return false;
+    }
+    if (!validation::isValidDailyRate(newRate, errorOut))
+        return false;
+    std::ostringstream detail;
+    detail << carName << " " << std::fixed << std::setprecision(2) << car->pricePerDay() << " -> "
+           << newRate;
+    car->setPricePerDay(newRate);
+    audit("car.repriced", detail.str());
+    return true;
+}
+
+bool RentalManager::retireCar(const std::string &carName, std::string &errorOut,
+                              std::size_t &withdrawnWishesOut)
+{
+    withdrawnWishesOut = 0;
+    if (!permitted(Permission::MANAGE_FLEET, "car.retired"))
+    {
+        errorOut = "Only managers can retire cars.";
+        return false;
+    }
+    Car *car = searchCar(carName);
+    if (!car)
+    {
+        errorOut = "Car not found.";
+        return false;
+    }
+    if (car->status() == CarStatus::Rented)
+    {
+        errorOut = "The car is out with a customer - process the return first.";
+        return false;
+    }
+    if (car->hasReservations())
+    {
+        errorOut = "The car still has " + std::to_string(car->reservationCount()) +
+                   " queued booking(s) - they must be cancelled or moved first.";
+        return false;
+    }
+    // Wishes for a car that leaves the fleet can never be served. Collect
+    // the waiting customers FIRST: taking one customer's entries frees
+    // all of them, so iterating the entries themselves would touch
+    // freed memory when a customer waits with two wishes.
+    std::vector<std::string> waiting;
+    car->forEachWaitlistEntry(
+        [&](WaitlistEntry *e)
+        {
+            const std::string &name = e->customer()->username();
+            if (std::find(waiting.begin(), waiting.end(), name) == waiting.end())
+                waiting.push_back(name);
+        });
+    for (const std::string &name : waiting)
+    {
+        for (WaitlistEntry *taken : car->takeWaitlistEntriesFor(name))
+        {
+            ++withdrawnWishesOut;
+            delete taken;
+        }
+    }
+    const std::string name = car->name(); // the AVL erase deletes the car
+    carOrder_.removeValue(name);
+    carIndex_.erase(name);
+    audit("car.retired", name + (withdrawnWishesOut ? " (" + std::to_string(withdrawnWishesOut) +
+                                                          " waitlist wish(es) withdrawn)"
+                                                    : ""));
+    return true;
 }
 
 bool RentalManager::sendToMaintenance(const std::string &carName)
@@ -685,6 +902,9 @@ int RentalManager::cancelRecurringSeries(int seriesId, std::string &errorOut)
                     ++removed;
                 }
             }
+            // (v3.15.0) A car whose last booking went away used to stay
+            // RESERVED with an empty queue (and inflate utilization).
+            refreshAfterRemoval(car);
         });
 
     if (removed == 0)
@@ -697,6 +917,45 @@ int RentalManager::cancelRecurringSeries(int seriesId, std::string &errorOut)
     audit("recurring.cancelled", "series #" + std::to_string(seriesId) + ": " +
                                      std::to_string(removed) + " booking(s) removed");
     return removed;
+}
+
+bool RentalManager::cancelReservation(int reservationId, std::string &errorOut)
+{
+    Customer *customer = asCustomer();
+    if (!customer)
+    {
+        errorOut = "Only logged-in customers can cancel a booking.";
+        return false;
+    }
+    Car *owner = nullptr;
+    Reservation *target = nullptr;
+    forEachCar(
+        [&](Car *car)
+        {
+            Reservation *served =
+                (car->status() == CarStatus::Rented) ? car->currentReservation() : nullptr;
+            for (Reservation *r : car->reservationsOf(customer->username()))
+                if (r != served && r->id() == reservationId)
+                {
+                    owner = car;
+                    target = r;
+                }
+        });
+    if (!target)
+    {
+        errorOut = "No queued booking with that id - already handed over, already "
+                   "cancelled, or not yours.";
+        return false;
+    }
+    const std::string detail =
+        owner->name() + " " + Date::toISO(target->startDate()) + ".." +
+        Date::toISO(target->endDate()) +
+        (target->seriesId() > 0 ? " (series #" + std::to_string(target->seriesId()) + ")" : "");
+    owner->dropReservation(target); // removes AND frees it
+    refreshAfterRemoval(owner);
+    audit("reservation.cancelled", detail);
+    tryPromoteWaitlist(owner); // the freed window may satisfy a wish
+    return true;
 }
 
 std::vector<Reservation *> RentalManager::myReservations() const
@@ -1652,6 +1911,7 @@ bool RentalManager::returnCar(const std::string &carName, int actualReturnDay,
                               quote.penalty, quote.total));
 
     // The customer owes the money until they pay their bill.
+    const int lastInvoicePointsBefore = cust ? cust->lifetimePoints() : 0;
     if (cust)
     {
         cust->charge(total);
@@ -1681,6 +1941,19 @@ bool RentalManager::returnCar(const std::string &carName, int actualReturnDay,
         }
         cust->recordCompletedRental();
     }
+
+    // (v3.15.0) Everything the desk should see about this return.
+    lastInvoice_ = InvoiceSummary{};
+    lastInvoice_.carName = carName;
+    lastInvoice_.customer = cust ? cust->username() : std::string("?");
+    lastInvoice_.startDate = res->startDate();
+    lastInvoice_.endDate = res->endDate();
+    lastInvoice_.returnDate = actualReturnDay;
+    lastInvoice_.lateDays = lateDays;
+    lastInvoice_.dailyRate = car->pricePerDay();
+    lastInvoice_.quote = quote;
+    lastInvoice_.pointsEarned = cust ? cust->lifetimePoints() - lastInvoicePointsBefore : 0;
+    lastInvoice_.tierAfter = cust ? tierForLifetimePoints(cust->lifetimePoints()) : tierBefore;
 
     // Close the booking and free it (Car does not delete it here —
     // ownership of a served booking moves to this function).

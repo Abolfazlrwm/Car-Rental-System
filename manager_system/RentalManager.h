@@ -51,6 +51,34 @@ struct FleetStats
     std::string topEarner;
 };
 
+/// One row of the manager's user directory (v3.15.0).
+struct UserSummary
+{
+    std::string username;
+    std::string role; // Customer | Staff | Manager
+    bool blocked = false;
+    int failedLogins = 0;
+    double balance = 0.0;                   // customers only
+    LoyaltyTier tier = LoyaltyTier::Bronze; // customers only
+    int licenseExpiry = 0;                  // customers only, 0 = not recorded
+};
+
+/// Everything the desk shows after a return (v3.15.0): the priced
+/// invoice plus the loyalty outcome, captured by returnCar().
+struct InvoiceSummary
+{
+    std::string carName;
+    std::string customer;
+    int startDate = 0; // booked window (serial days)
+    int endDate = 0;
+    int returnDate = 0; // actual return day
+    int lateDays = 0;
+    double dailyRate = 0.0;
+    PriceBreakdown quote; // base, rates, discount, penalty, total
+    int pointsEarned = 0;
+    LoyaltyTier tierAfter = LoyaltyTier::Bronze;
+};
+
 /// Result of the driving-license check applied to every new
 /// booking (v3.12.0). Customers without a recorded expiry are
 /// always allowed (NotRecorded) - legacy data keeps booking.
@@ -163,6 +191,34 @@ class RentalManager
     bool userExists(const std::string &username) const;
     bool isUserBlocked(const std::string &username) const;
 
+    /// (v3.15.0) The logged-in user changes their own password. The
+    /// current password must verify (a wrong one counts as a failed
+    /// login attempt toward the 3-strike lock), the new one must pass
+    /// the policy and differ from the current. Audited as
+    /// `password.changed`.
+    bool changePassword(const std::string &currentPassword, const std::string &newPassword,
+                        std::string &errorOut);
+
+    /// (v3.15.0) Manager-only (MANAGE_USERS): give ANOTHER account a new
+    /// password and lift its lock - the recovery path for a forgotten
+    /// password, which used to require editing users.csv by hand.
+    /// Audited as `password.reset`.
+    bool resetUserPassword(const std::string &username, const std::string &newPassword,
+                           std::string &errorOut);
+
+    /// (v3.15.0) Offline recovery behind `car_rental --reset-password`:
+    /// same as resetUserPassword but only allowed with NO active
+    /// session - whoever can run the binary on the data folder could
+    /// edit users.csv anyway. Rescues a desk whose last manager is
+    /// locked out. Audited as `password.recovered`.
+    bool recoverAccount(const std::string &username, const std::string &newPassword,
+                        std::string &errorOut);
+
+    /// (v3.15.0) Manager-only (MANAGE_USERS): every account with its
+    /// role, lock state and - for customers - balance, tier and license,
+    /// managers first, then staff, then customers, each username-sorted.
+    std::vector<UserSummary> userDirectory() const;
+
     /* ---------------- Fleet management ---------------- */
 
     /// Takes ownership of the car (it is deleted when refused). Returns
@@ -215,6 +271,20 @@ class RentalManager
     bool sendToMaintenance(const std::string &carName);
     bool finishMaintenance(const std::string &carName);
 
+    /// (v3.15.0) Manager-only (MANAGE_FLEET): change a car's daily rate.
+    /// Invoices are priced at return time, so queued and running rentals
+    /// are billed at the new rate. Audited as `car.repriced`.
+    bool updateCarPrice(const std::string &carName, double newRate, std::string &errorOut);
+
+    /// (v3.15.0) Manager-only (MANAGE_FLEET): take a car out of the
+    /// fleet for good. Refused while it is rented or still has queued
+    /// bookings; waitlisted wishes for it are withdrawn (their count is
+    /// in `withdrawnWishesOut`). Completed rentals stay in the history
+    /// ledger, so monthly reports keep the car's revenue. Audited as
+    /// `car.retired`.
+    bool retireCar(const std::string &carName, std::string &errorOut,
+                   std::size_t &withdrawnWishesOut);
+
     /* ---------------- Customer operations ---------------- */
 
     /// Double-booking-safe reservation for the logged-in customer.
@@ -242,6 +312,14 @@ class RentalManager
     /// of bookings removed; zero means there was nothing to cancel
     /// (unknown series, nothing left queued, or not the caller's).
     int cancelRecurringSeries(int seriesId, std::string &errorOut);
+
+    /// (v3.15.0) Cancel ONE still-queued booking of the logged-in
+    /// customer (before, only whole recurring series could be
+    /// cancelled, although the reminder screen promised otherwise). The
+    /// booking that is out right now cannot be cancelled. The freed
+    /// window is offered to the waitlist at once. Audited as
+    /// `reservation.cancelled`.
+    bool cancelReservation(int reservationId, std::string &errorOut);
 
     /// All bookings of the logged-in customer across the whole fleet.
     std::vector<Reservation *> myReservations() const;
@@ -350,6 +428,11 @@ class RentalManager
     /// not cross a threshold. Promotions also land in the audit
     /// trail as `loyalty.rankup` entries.          (v2.9.0)
     std::string lastLoyaltyRankUp() const { return lastRankUp_; }
+
+    /// The full invoice of the MOST RECENT processed return (v3.15.0),
+    /// for the staff screen - the desk used to see only "Return
+    /// processed" without the amount it had just charged.
+    const InvoiceSummary &lastInvoice() const { return lastInvoice_; }
 
     /// The discount note of the MOST RECENT processed return:
     /// "27.00 off (3% long rental)", empty when nothing was
@@ -540,6 +623,9 @@ class RentalManager
     // Outcome of the most recent loadData() (v3.15.0).
     LoadReport loadReport_;
 
+    // Invoice of the most recent processed return (v3.15.0).
+    InvoiceSummary lastInvoice_;
+
     // ---- internal helpers ----
     Customer *asCustomer() const; // logged-in user as Customer (or null)
     void clearAll();
@@ -578,6 +664,14 @@ class RentalManager
 
     /// Managers whose accounts are not blocked.
     std::size_t activeManagerCount() const;
+
+    /// Shared tail of resetUserPassword() / recoverAccount().
+    bool setNewPassword(User *user, const std::string &newPassword, const std::string &action,
+                        const std::string &note, std::string &errorOut);
+
+    /// After bookings were removed from a car: Available / Reserved
+    /// follow the queue again (a car that is out stays Rented).
+    static void refreshAfterRemoval(Car *car);
 
     /* ---- persistence helpers (v3.15.0) ---- */
     void loadUsers(const std::string &path);

@@ -14,12 +14,15 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "../basic_structures/AVLTree.h"
 #include "../manager_system/Analytics.h"
 #include "../manager_system/AtomicFile.h"
+#include "../manager_system/Cli.h"
 #include "../manager_system/Csv.h"
 #include "../manager_system/Date.h"
 #include "../manager_system/Permissions.h"
@@ -894,6 +897,313 @@ void testRestHardening()
     CHECK(rest::sanitizeForLog(std::string(1000, 'a')).size() <= 203);
 }
 
+/* ============================================================
+ *  v3.15.0 features
+ * ============================================================ */
+void testAvlErase()
+{
+    // Randomised insert/erase against std::map, invariants after every
+    // step; owned values must be freed exactly once (ASan watches).
+    AVLTree<int, int *> tree(/*ownsValues=*/true);
+    std::map<int, int> model;
+    unsigned seed = 12345u;
+    auto next = [&seed]()
+    {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<int>((seed >> 16) % 500u);
+    };
+    bool invariantsHeld = true;
+    for (int step = 0; step < 4000; ++step)
+    {
+        const int key = next();
+        if (step % 3 == 2)
+        {
+            const bool expected = model.erase(key) == 1;
+            if (tree.erase(key) != expected)
+                invariantsHeld = false;
+        }
+        else if (!model.count(key))
+        {
+            model[key] = key * 2;
+            tree.insert(key, new int(key * 2));
+        }
+        if (step % 50 == 0 && !tree.checkInvariants())
+            invariantsHeld = false;
+    }
+    CHECK(invariantsHeld);
+    CHECK(tree.checkInvariants());
+    CHECK_EQ(tree.size(), model.size());
+    std::vector<int> keys;
+    tree.inOrderForEach(
+        [&](const int &k, int *const &v)
+        {
+            keys.push_back(k);
+            if (*v != k * 2)
+                keys.push_back(-1);
+        });
+    std::vector<int> expectedKeys;
+    for (const auto &kv : model)
+        expectedKeys.push_back(kv.first);
+    CHECK(keys == expectedKeys);
+    CHECK((tree.height() <= AVLTree<int, int>::maxHeightBound(tree.size()) + 1));
+    CHECK(!tree.erase(-5));
+    // Drain completely: the tree must end empty and balanced.
+    for (const int k : expectedKeys)
+        tree.erase(k);
+    CHECK(tree.empty() && tree.checkInvariants() && tree.height() == 0);
+}
+
+void testCancelBooking()
+{
+    std::string err;
+    const int today = Date::todaySerial();
+    RentalManager m;
+    m.seedDemoData();
+    CHECK(m.registerCustomer("neda", "pass-neda1"));
+    CHECK(m.login("ali", "customer123"));
+    CHECK(m.makeReservation("Pride 131", today + 1, today + 3, err));
+    const int id = m.myReservations().front()->id();
+    m.logout();
+    CHECK(m.login("neda", "pass-neda1"));
+    CHECK(!m.cancelReservation(id, err)); // not hers
+    CHECK(m.joinWaitlist("Pride 131", today + 2, today + 4, err));
+    m.logout();
+
+    CHECK(m.login("ali", "customer123"));
+    CHECK(!m.cancelReservation(9999, err));
+    CHECK(m.cancelReservation(id, err));
+    CHECK_EQ(m.auditLog().all().back().action, std::string("waitlist.promoted")); // freed window
+    CHECK(m.myReservations().empty());
+    const Car *pride = m.searchCar("Pride 131");
+    CHECK(pride->currentReservation() != nullptr &&
+          pride->currentReservation()->customer()->username() == "neda");
+    CHECK(!m.cancelReservation(id, err)); // already gone
+
+    // The booking that is out with the customer cannot be cancelled.
+    CHECK(m.makeReservation("Quick R", today, today + 1, err));
+    const int outId = m.myReservations().front()->id();
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
+    CHECK(m.deliverCar("Quick R", err));
+    m.logout();
+    CHECK(m.login("ali", "customer123"));
+    CHECK(!m.cancelReservation(outId, err));
+    CHECK(m.searchCar("Quick R")->status() == CarStatus::Rented);
+
+    // Cancelling the last booking frees the car (no stale RESERVED).
+    CHECK(m.makeReservation("Dena Plus", today + 5, today + 6, err));
+    CHECK(m.searchCar("Dena Plus")->status() == CarStatus::Reserved);
+    CHECK(m.cancelReservation(m.myReservations().back()->id(), err));
+    CHECK(m.searchCar("Dena Plus")->status() == CarStatus::Available);
+
+    // Same fix for whole series (status used to stay RESERVED).
+    int seriesId = 0;
+    CHECK(m.makeRecurringReservation("Samand LX", today + 1, today + 1, RecurrencePlan::Weekly, 2,
+                                     seriesId, err));
+    CHECK(m.cancelRecurringSeries(seriesId, err) == 2);
+    CHECK(m.searchCar("Samand LX")->status() == CarStatus::Available);
+    m.logout();
+}
+
+void testPasswordLifecycle()
+{
+    std::string err;
+    RentalManager m;
+    m.seedDemoData();
+
+    // ---- change my own password ----
+    CHECK(!m.changePassword("x", "newpass123", err)); // not logged in
+    CHECK(m.login("ali", "customer123"));
+    CHECK(!m.changePassword("customer123", "short", err));       // policy
+    CHECK(!m.changePassword("customer123", "customer123", err)); // unchanged
+    CHECK(m.changePassword("customer123", "brand-new-pw", err));
+    CHECK_EQ(m.auditLog().all().back().action, std::string("password.changed"));
+    m.logout();
+    CHECK(!m.login("ali", "customer123"));
+    CHECK(m.login("ali", "brand-new-pw"));
+    // Wrong current passwords count toward the 3-strike lock.
+    CHECK(!m.changePassword("nope-1", "another-pw1", err));
+    CHECK(!m.changePassword("nope-2", "another-pw1", err));
+    CHECK(m.isLoggedIn());
+    CHECK(!m.changePassword("nope-3", "another-pw1", err));
+    CHECK(!m.isLoggedIn()); // locked AND logged out
+    CHECK(m.isUserBlocked("ali"));
+    CHECK(err.find("locked") != std::string::npos);
+
+    // ---- manager resets a locked account ----
+    CHECK(m.login("sara", "staff123"));
+    CHECK(!m.resetUserPassword("ali", "reset-pass-1", err)); // staff: denied
+    m.logout();
+    CHECK(m.login("admin", "manager123"));
+    CHECK(!m.resetUserPassword("admin", "reset-pass-1", err)); // own account
+    CHECK(!m.resetUserPassword("ghost", "reset-pass-1", err));
+    CHECK(!m.resetUserPassword("ali", "short", err));
+    CHECK(m.resetUserPassword("ali", "reset-pass-1", err));
+    CHECK(m.auditLog().all().back().detail.find("unlocked") != std::string::npos);
+    CHECK(!m.isUserBlocked("ali"));
+
+    // ---- the user directory ----
+    const std::vector<UserSummary> rows = m.userDirectory();
+    CHECK_EQ(rows.size(), std::size_t(3));
+    if (rows.size() == 3)
+    {
+        CHECK(rows[0].role == "Manager" && rows[0].username == "admin");
+        CHECK(rows[1].role == "Staff" && rows[2].role == "Customer");
+        CHECK(rows[2].tier == LoyaltyTier::Silver); // ali: 340 lifetime points
+    }
+    m.logout();
+    CHECK(m.login("ali", "reset-pass-1"));
+    CHECK(m.userDirectory().empty());                      // customers see nothing
+    CHECK(!m.recoverAccount("admin", "recovered-1", err)); // a session is active
+    m.logout();
+
+    // ---- offline recovery: the last manager locked out ----
+    CHECK(!m.login("admin", "wrong-1"));
+    CHECK(!m.login("admin", "wrong-2"));
+    CHECK(!m.login("admin", "wrong-3"));
+    CHECK(m.isUserBlocked("admin"));
+    CHECK(!m.recoverAccount("ghost", "recovered-1", err));
+    CHECK(!m.recoverAccount("admin", "short", err));
+    CHECK(m.recoverAccount("admin", "recovered-1", err));
+    CHECK_EQ(m.auditLog().all().back().action, std::string("password.recovered"));
+    CHECK(m.login("admin", "recovered-1"));
+    m.logout();
+}
+
+void testFleetLifecycle()
+{
+    std::string err;
+    const int today = Date::todaySerial();
+    const std::string dir = scratchDir("crs_fleet_lifecycle");
+    removeTree(dir);
+    RentalManager m;
+    m.seedDemoData();
+    CHECK(m.registerCustomer("neda", "pass-neda1"));
+
+    // ---- re-pricing: returns are invoiced at the new rate ----
+    CHECK(m.login("ali", "customer123"));
+    CHECK(m.makeReservation("Pride 131", today, today + 1, err)); // 2 days
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
+    CHECK(!m.updateCarPrice("Pride 131", 40.0, err)); // staff: denied
+    m.logout();
+    CHECK(m.login("admin", "manager123"));
+    CHECK(!m.updateCarPrice("Pride 131", -1.0, err));
+    CHECK(!m.updateCarPrice("Ghost", 40.0, err));
+    CHECK(m.updateCarPrice("Pride 131", 40.0, err));
+    CHECK_EQ(m.auditLog().all().back().action, std::string("car.repriced"));
+    CHECK(m.deliverCar("Pride 131", err));
+    CHECK(m.returnCar("Pride 131", today + 1, err));
+    const InvoiceSummary &inv = m.lastInvoice();
+    CHECK_EQ(inv.carName, std::string("Pride 131"));
+    CHECK_EQ(inv.customer, std::string("ali"));
+    CHECK(approx(inv.dailyRate, 40.0));
+    CHECK(approx(inv.quote.base, 80.0));                 // 2 days x 40
+    CHECK(approx(inv.quote.total, 80.0 * (1.0 - 0.03))); // Silver 3%
+    CHECK_EQ(inv.lateDays, 0);
+    CHECK(inv.pointsEarned > 0);
+
+    // ---- retiring: refused while busy, wishes withdrawn ----
+    std::size_t ghostWishes = 0;
+    CHECK(!m.retireCar("Ghost", err, ghostWishes));
+    m.logout();
+    CHECK(m.login("ali", "customer123"));
+    CHECK(m.makeReservation("Benz C200", today + 1, today + 2, err));
+    m.logout();
+    CHECK(m.login("neda", "pass-neda1"));
+    CHECK(m.joinWaitlist("Benz C200", today + 1, today + 1, err));
+    CHECK(m.joinWaitlist("Benz C200", today + 2, today + 2, err)); // a second wish
+    m.logout();
+    CHECK(m.login("admin", "manager123"));
+    std::size_t withdrawn = 0;
+    CHECK(!m.retireCar("Benz C200", err, withdrawn)); // a queued booking
+    CHECK(err.find("queued booking") != std::string::npos);
+    m.logout();
+    CHECK(m.login("ali", "customer123"));
+    CHECK(m.cancelReservation(m.myReservations().front()->id(), err));
+    m.logout();
+    CHECK(m.login("admin", "manager123"));
+    // The cancellation promoted neda's first wish into a booking.
+    CHECK(!m.retireCar("Benz C200", err, withdrawn));
+    // Free the car completely, then retire: her remaining wish is withdrawn.
+    Car *benz = m.searchCar("Benz C200");
+    CHECK(benz->reservationCount() == 1);
+    CHECK(m.deliverCar("Benz C200", err));
+    CHECK(!m.retireCar("Benz C200", err, withdrawn)); // out with a customer
+    CHECK(m.returnCar("Benz C200", today + 1, err));
+    CHECK(benz->waitlistCount() == 0 || benz->reservationCount() <= 1);
+    while (benz->reservationCount() > 0)
+    {
+        CHECK(m.deliverCar("Benz C200", err));
+        CHECK(m.returnCar("Benz C200", benz->currentReservation()->endDate(), err));
+    }
+    const std::size_t fleetBefore = m.fleetSize();
+    const std::size_t historyBefore = m.history().size();
+    // Re-file two wishes for the same customer (the use-after-free case).
+    m.logout();
+    CHECK(m.login("neda", "pass-neda1"));
+    CHECK(m.makeReservation("Benz C200", today + 30, today + 31, err));
+    CHECK(m.joinWaitlist("Benz C200", today + 30, today + 30, err));
+    CHECK(m.joinWaitlist("Benz C200", today + 31, today + 31, err));
+    CHECK(m.cancelReservation(m.myReservations().back()->id(), err)); // promotes one wish
+    m.logout();
+    CHECK(m.login("admin", "manager123"));
+    while (benz->reservationCount() > 0)
+    {
+        CHECK(m.deliverCar("Benz C200", err));
+        CHECK(m.returnCar("Benz C200", benz->currentReservation()->endDate(), err));
+    }
+    CHECK(m.retireCar("Benz C200", err, withdrawn));
+    CHECK(m.searchCar("Benz C200") == nullptr);
+    CHECK_EQ(m.fleetSize(), fleetBefore - 1);
+    CHECK(m.history().size() >= historyBefore); // completed rentals stay
+    CHECK_EQ(m.auditLog().all().back().action, std::string("car.retired"));
+    bool listed = false;
+    m.forEachCar([&](Car *c) { listed = listed || c->name() == "Benz C200"; });
+    CHECK(!listed);
+
+    // ---- regression: one customer holding TWO wishes for a retired car.
+    // The first draft of retireCar freed both entries on the first pass
+    // and then read the second through a dangling pointer. A car under
+    // maintenance takes wishes but never promotes them, so both remain.
+    {
+        RentalManager r;
+        r.seedDemoData();
+        CHECK(r.registerCustomer("neda", "pass-neda1"));
+        CHECK(r.sendToMaintenance("Tucson 2023"));
+        CHECK(r.login("neda", "pass-neda1"));
+        CHECK(r.joinWaitlist("Tucson 2023", today + 1, today + 1, err));
+        CHECK(r.joinWaitlist("Tucson 2023", today + 3, today + 3, err));
+        r.logout();
+        CHECK(r.login("ali", "customer123"));
+        CHECK(r.joinWaitlist("Tucson 2023", today + 2, today + 2, err));
+        r.logout();
+        std::size_t count = 0;
+        CHECK(r.retireCar("Tucson 2023", err, count)); // programmatic lane
+        CHECK_EQ(count, std::size_t(3));
+        CHECK(r.searchCar("Tucson 2023") == nullptr);
+    }
+
+    // ---- the retirement survives a restart ----
+    CHECK(m.saveData(dir));
+    RentalManager reloaded;
+    CHECK(reloaded.loadData(dir));
+    CHECK(reloaded.lastLoadReport().clean());
+    CHECK(reloaded.searchCar("Benz C200") == nullptr);
+    CHECK(approx(reloaded.searchCar("Pride 131")->pricePerDay(), 40.0));
+    m.logout();
+    removeTree(dir);
+
+    // ---- the CLI flag for offline recovery ----
+    const char *argv[] = {"car_rental", "--reset-password", "admin"};
+    const cli::Options opts = cli::parse(3, const_cast<char **>(argv));
+    CHECK(opts.error.empty() && opts.resetPasswordUser == "admin");
+    const char *argv2[] = {"car_rental", "--reset-password=sara"};
+    CHECK(cli::parse(2, const_cast<char **>(argv2)).resetPasswordUser == "sara");
+    const char *argv3[] = {"car_rental", "--reset-password"};
+    CHECK(!cli::parse(2, const_cast<char **>(argv3)).error.empty());
+}
+
 } // namespace
 
 void runHardeningSuites()
@@ -906,4 +1216,8 @@ void runHardeningSuites()
     runSuite("v3.15 access control at the facade", testFacadeAccessControl);
     runSuite("v3.15 booking rule fixes", testBookingRuleFixes);
     runSuite("v3.15 REST hardening", testRestHardening);
+    runSuite("v3.15 AVL erase", testAvlErase);
+    runSuite("v3.15 cancel a booking", testCancelBooking);
+    runSuite("v3.15 password lifecycle & user directory", testPasswordLifecycle);
+    runSuite("v3.15 fleet lifecycle & invoices", testFleetLifecycle);
 }
