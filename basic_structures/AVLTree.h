@@ -7,6 +7,7 @@
 #include <functional>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 /**
@@ -178,16 +179,19 @@ class AVLTree
         return node;
     }
 
-    /// Unlink the minimum node of a subtree WITHOUT freeing its value
-    /// (the caller moved it); returns the rebalanced subtree root.
-    Node *unlinkMin(Node *node, Node *&minOut)
+    /// Remove the minimum node of a subtree and free it WITHOUT freeing
+    /// its value (the caller moved the entry out first); returns the
+    /// rebalanced subtree root. The child is read before the delete, so
+    /// nothing is touched after a node is freed.
+    Node *eraseMin(Node *node)
     {
         if (!node->left)
         {
-            minOut = node;
-            return node->right;
+            Node *right = node->right;
+            delete node;
+            return right;
         }
-        node->left = unlinkMin(node->left, minOut);
+        node->left = eraseMin(node->left);
         return rebalance(node);
     }
 
@@ -222,13 +226,16 @@ class AVLTree
                 delete node;
                 return child; // a leaf or single-child node simply drops out
             }
-            // Two children: the in-order successor takes this node's place.
-            Node *successor = nullptr;
-            Node *right = unlinkMin(node->right, successor);
-            successor->left = node->left;
-            successor->right = right;
-            delete node;
-            node = successor;
+            // Two children: this node takes over its in-order successor's
+            // entry (moved, so an owned value keeps exactly one owner), then
+            // the successor's emptied node leaves the right subtree. eraseMin
+            // walks by child links only, never by the moved-from key.
+            Node *successor = node->right;
+            while (successor->left)
+                successor = successor->left;
+            node->key = std::move(successor->key);
+            node->value = std::move(successor->value);
+            node->right = eraseMin(node->right);
         }
         return rebalance(node);
     }
