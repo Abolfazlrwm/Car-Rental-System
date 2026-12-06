@@ -7,15 +7,15 @@ abstract: >-
   binary-heap priority queue, doubly linked list). Features RBAC accounts,
   reservations with a waitlist, dynamic discounts, loyalty tiers, recurring
   series with pickup reminders, change-a-booking moves, audit logging,
-  CSV/JSON persistence and monthly reports — with a 5,400+ check unit test
-  suite, AddressSanitizer/UBSan coverage and a WebAssembly build of the same
+  atomic, injection-safe CSV/JSON persistence and monthly reports — with a
+  6,200+ check unit test suite, AddressSanitizer/UBSan coverage and a WebAssembly build of the same
   binary running in the browser.
 authors:
   - given-names: Abolfazl
     alias: Abolfazlrwm
     website: https://github.com/Abolfazlrwm
-version: 3.14.0
-date-released: "2026-12-01"
+version: 3.15.0
+date-released: "2026-12-07"
 license: MIT
 repository-code: "https://github.com/Abolfazlrwm/Car-Rental-System"
 url: "https://abolfazlrwm.github.io/Car-Rental-System/"
