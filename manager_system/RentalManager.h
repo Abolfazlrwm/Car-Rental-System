@@ -63,6 +63,33 @@ enum class LicenseState
 
 /**
  * ============================================================
+ *  LoadReport   (v3.15.0)
+ * ============================================================
+ *  What loadData() had to do to turn the files on disk into a
+ *  consistent state. Before v3.15.0 a single malformed number threw
+ *  std::invalid_argument out of the loader and the program died at
+ *  every start; now rows whose identity is broken are skipped,
+ *  damaged counters fall back to safe defaults, and every decision
+ *  lands here so the console can say so instead of failing silently.
+ *
+ *  Because the next save rewrites the files WITHOUT the skipped
+ *  rows, the loader first copies the untouched originals into
+ *  `preservedCopy` (data/backups/load-repair-<timestamp>/) — nothing
+ *  is ever lost without a copy.
+ * ============================================================
+ */
+struct LoadReport
+{
+    std::size_t rowsSkipped = 0;       // rows that could not be loaded at all
+    std::size_t fieldsRepaired = 0;    // fields replaced by a safe default
+    std::vector<std::string> messages; // "users.csv:7: duplicate username 'ali' - row skipped"
+    std::string preservedCopy;         // where the originals were copied ("" = not needed)
+
+    bool clean() const { return rowsSkipped == 0 && fieldsRepaired == 0; }
+};
+
+/**
+ * ============================================================
  *  RentalManager
  * ============================================================
  *  Facade that owns every entity of the system and exposes the
@@ -104,10 +131,17 @@ class RentalManager
     /* ---------------- Account management ---------------- */
 
     /// Self-registration is limited to Customer accounts. Returns false
-    /// when the username is taken or the password is too short (< 4).
+    /// when the username is taken or breaks the username rules, or the
+    /// password breaks the password policy (see Validation.h: 8..128
+    /// characters since v3.15.0). `errorOut` says which rule failed.
+    bool registerCustomer(const std::string &username, const std::string &password,
+                          std::string &errorOut);
     bool registerCustomer(const std::string &username, const std::string &password);
 
-    /// Manager-only: create Staff or extra Manager accounts.
+    /// Manager-only: create Staff or extra Manager accounts (same
+    /// username and password rules as self-registration).
+    bool registerStaffAccount(const std::string &username, const std::string &password,
+                              const std::string &role /* Staff | Manager */, std::string &errorOut);
     bool registerStaffAccount(const std::string &username, const std::string &password,
                               const std::string &role /* Staff | Manager */);
 
@@ -127,7 +161,10 @@ class RentalManager
 
     /* ---------------- Fleet management ---------------- */
 
-    /// Takes ownership of the car. Returns false on duplicate name.
+    /// Takes ownership of the car (it is deleted when refused). Returns
+    /// false on a duplicate name or when the name, brand or daily rate
+    /// break the rules in Validation.h; `errorOut` says why.
+    bool addCar(Car *car, std::string &errorOut);
     bool addCar(Car *car);
 
     Car *searchCar(const std::string &name);
@@ -418,12 +455,22 @@ class RentalManager
 
     /* ---------------- Persistence ---------------- */
 
-    /// Write users.csv / cars.csv / reservations.csv under `dataDir`.
+    /// Write every state file under `dataDir`: users, cars,
+    /// reservations, waitlist, maintenance, audit_log and
+    /// rental_history (.csv). Each file is replaced atomically (temp
+    /// file + rename) and every write is verified, so a crash or a
+    /// full disk can no longer leave a truncated file behind; false —
+    /// with the reason in `errorOut` — when any file failed.
+    bool saveData(const std::string &dataDir, std::string &errorOut) const;
     bool saveData(const std::string &dataDir = "data") const;
 
-    /// Load a previously saved state (users -> cars -> reservations).
-    /// Returns false when the directory does not exist yet.
+    /// Load a previously saved state (users -> cars -> reservations ->
+    /// waitlist -> maintenance). Returns false when users.csv does not
+    /// exist yet. Never throws on malformed content: see LoadReport.
     bool loadData(const std::string &dataDir = "data");
+
+    /// What the most recent loadData() skipped or repaired.
+    const LoadReport &lastLoadReport() const { return loadReport_; }
 
     /// One-time demo fleet + accounts so a fresh clone is instantly usable.
     void seedDemoData();
@@ -457,6 +504,9 @@ class RentalManager
     // manager's monthly report; round-trips through
     // data/rental_history.csv.
     RentalHistory history_;
+
+    // Outcome of the most recent loadData() (v3.15.0).
+    LoadReport loadReport_;
 
     // ---- internal helpers ----
     Customer *asCustomer() const; // logged-in user as Customer (or null)
@@ -493,6 +543,20 @@ class RentalManager
 
     // Classic polynomial rolling hash (base 31) used for username indexing.
     static std::size_t stringHash(const std::string &key);
+
+    /* ---- persistence helpers (v3.15.0) ---- */
+    void loadUsers(const std::string &path);
+    void loadCars(const std::string &path);
+    void loadReservations(const std::string &path);
+    void loadWaitlist(const std::string &path);
+    void loadMaintenance(const std::string &path);
+    void reconcileCarStatuses();
+    void noteLoadProblem(const std::string &file, std::size_t line, const std::string &what,
+                         bool rowSkipped);
 };
+
+/// The state files under data/, in save order. Shared by saveData(),
+/// the backup command and the browser build's storage mirror.
+extern const char *const kStateFiles[7];
 
 #endif // RENTAL_MANAGER_H

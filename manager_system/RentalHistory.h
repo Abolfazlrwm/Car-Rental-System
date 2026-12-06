@@ -68,15 +68,20 @@ class RentalHistory
             fn(r);
     }
 
-    /// Write the ledger to `path` as CSV (header + one row per
-    /// record, in completion order). Missing parent directories are
-    /// created; false when the file cannot be opened for writing.
+    /// The ledger as CSV text (header + one row per record, in
+    /// completion order). Names are RFC-4180 quoted when needed and
+    /// amounts keep full precision. (v3.15.0)
+    std::string toCSV() const;
+
+    /// Write the ledger to `path` atomically. Missing parent
+    /// directories are created; false when the file cannot be written.
     bool saveCSV(const std::string &path) const;
 
     /// Load a previously saved ledger. A missing file is a fresh
     /// install, not an error (the ledger stays empty); corrupt rows
-    /// are dropped instead of crashing the loader.
-    bool loadCSV(const std::string &path);
+    /// are dropped instead of crashing the loader and counted in
+    /// `skippedOut` when it is given.
+    bool loadCSV(const std::string &path, std::size_t *skippedOut = nullptr);
 
   private:
     std::vector<RentalRecord> records_; // oldest first

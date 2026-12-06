@@ -121,7 +121,7 @@ jobs:
       - name: Build with sanitizers
         run: |
           g++ -std=c++17 -g -Wall -Wextra -fsanitize=address,undefined \
-              tests/test_main.cpp manager_system/*.cpp -o unit_tests_asan
+              tests/*.cpp manager_system/*.cpp -o unit_tests_asan
 
       - name: Run suite under sanitizers
         run: ./unit_tests_asan
@@ -160,8 +160,8 @@ jobs:
         run: |
           pip install clang-format==23.1.5
           clang-format --dry-run -Werror \
-              mainApp.cpp manager_system/*.cpp basic_structures/*.h \
-              tests/*.cpp
+              mainApp.cpp manager_system/*.cpp manager_system/*.h \
+              basic_structures/*.h tests/*.cpp tests/*.h
 
   # The version declared in CHANGELOG.md (release notes) must match the
   # project() version, CITATION.cff and the --version output of the app.

@@ -33,6 +33,9 @@ endif()
 # by the app and the test runner (they used to compile the same sources
 # twice).
 add_library(crs_core STATIC
+    manager_system/AtomicFile.cpp
+    manager_system/Csv.cpp
+    manager_system/Validation.cpp
     manager_system/SHA256.cpp
     manager_system/User.cpp
     manager_system/Car.cpp
@@ -63,7 +66,7 @@ install(TARGETS car_rental RUNTIME DESTINATION bin)
 
 # ---------------------------------------------------------------- tests
 enable_testing()
-add_executable(unit_tests tests/test_main.cpp)
+add_executable(unit_tests tests/test_main.cpp tests/test_hardening.cpp)
 target_link_libraries(unit_tests PRIVATE crs_core)
 add_test(NAME unit_tests COMMAND unit_tests)
 

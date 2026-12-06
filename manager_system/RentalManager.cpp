@@ -1,16 +1,24 @@
 #include "RentalManager.h"
 #include "I18n.h"
 
+#include "AtomicFile.h"
+#include "Csv.h"
 #include "Date.h"
+#include "Validation.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+
+const char *const kStateFiles[7] = {"users.csv",         "cars.csv",        "reservations.csv",
+                                    "waitlist.csv",      "maintenance.csv", "audit_log.csv",
+                                    "rental_history.csv"};
 
 /* ============================================================
  *  Construction / destruction
@@ -36,7 +44,13 @@ void RentalManager::clearAll()
     userIndex_.clear();
     carOrder_.clear();
     history_.clear();
+    auditLog_.clear();
     currentUser_ = nullptr;
+    reservationCounter_ = 0;
+    waitlistCounter_ = 0;
+    seriesCounter_ = 0;
+    lastRankUp_.clear();
+    lastDiscountNote_.clear();
 }
 
 /* ============================================================
@@ -99,12 +113,17 @@ static std::string toLowerCopy(const std::string &text)
  *  Account management
  * ============================================================ */
 
-bool RentalManager::registerCustomer(const std::string &username, const std::string &password)
+bool RentalManager::registerCustomer(const std::string &username, const std::string &password,
+                                     std::string &errorOut)
 {
-    if (username.empty() || password.size() < 4)
+    if (!validation::isValidUsername(username, errorOut) ||
+        !validation::isValidPassword(password, errorOut))
         return false;
     if (userIndex_.contains(username))
+    {
+        errorOut = "Username already taken.";
         return false;
+    }
 
     Customer *user = new Customer(username);
     user->setPassword(password);
@@ -113,17 +132,33 @@ bool RentalManager::registerCustomer(const std::string &username, const std::str
     return true;
 }
 
+bool RentalManager::registerCustomer(const std::string &username, const std::string &password)
+{
+    std::string ignored;
+    return registerCustomer(username, password, ignored);
+}
+
 bool RentalManager::registerStaffAccount(const std::string &username, const std::string &password,
-                                         const std::string &role)
+                                         const std::string &role, std::string &errorOut)
 {
     if (!permitted(Permission::MANAGE_USERS, "user.created"))
+    {
+        errorOut = "Only managers can create staff accounts.";
         return false;
-    if (username.empty() || password.size() < 4)
-        return false;
+    }
     if (role != "Staff" && role != "Manager")
+    {
+        errorOut = "Role must be Staff or Manager.";
+        return false;
+    }
+    if (!validation::isValidUsername(username, errorOut) ||
+        !validation::isValidPassword(password, errorOut))
         return false;
     if (userIndex_.contains(username))
+    {
+        errorOut = "Username already taken.";
         return false;
+    }
 
     User *user = (role == "Staff") ? static_cast<User *>(new Staff(username))
                                    : static_cast<User *>(new Manager(username));
@@ -131,6 +166,13 @@ bool RentalManager::registerStaffAccount(const std::string &username, const std:
     userIndex_.insert(username, user);
     audit("user.created", role + " " + username);
     return true;
+}
+
+bool RentalManager::registerStaffAccount(const std::string &username, const std::string &password,
+                                         const std::string &role)
+{
+    std::string ignored;
+    return registerStaffAccount(username, password, role, ignored);
 }
 
 bool RentalManager::login(const std::string &username, const std::string &password)
@@ -223,17 +265,33 @@ bool RentalManager::isUserBlocked(const std::string &username) const
  *  Fleet management
  * ============================================================ */
 
-bool RentalManager::addCar(Car *car)
+bool RentalManager::addCar(Car *car, std::string &errorOut)
 {
-    if (!car || carIndex_.contains(car->name()))
+    if (!car)
     {
-        delete car; // reject duplicates without leaking
+        errorOut = "No car given.";
+        return false;
+    }
+    const bool valid = validation::isValidLabel(car->name(), "Car name", errorOut) &&
+                       validation::isValidLabel(car->brand(), "Brand", errorOut) &&
+                       validation::isValidDailyRate(car->pricePerDay(), errorOut);
+    if (valid && carIndex_.contains(car->name()))
+        errorOut = "A car with this name already exists.";
+    if (!valid || carIndex_.contains(car->name()))
+    {
+        delete car; // refuse without leaking
         return false;
     }
     carIndex_.insert(car->name(), car);
     carOrder_.pushBack(car->name());
     audit("car.added", car->name());
     return true;
+}
+
+bool RentalManager::addCar(Car *car)
+{
+    std::string ignored;
+    return addCar(car, ignored);
 }
 
 Car *RentalManager::searchCar(const std::string &name)
@@ -945,19 +1003,28 @@ bool RentalManager::backupDataFiles(const std::string &dataDir, const std::strin
         errorOut = "Cannot create " + backupDir + ": " + ec.message();
         return false;
     }
-    static const char *const files[] = {"users.csv",     "cars.csv",           "reservations.csv",
-                                        "audit_log.csv", "rental_history.csv", "waitlist.csv"};
     int copied = 0;
-    for (const char *name : files)
+    std::string failed;
+    for (const char *name : kStateFiles)
     {
         const std::filesystem::path from = std::filesystem::path(dataDir) / name;
-        if (!std::filesystem::exists(from))
+        std::error_code existsEc;
+        if (!std::filesystem::exists(from, existsEc))
             continue;
         std::error_code copyEc;
         std::filesystem::copy_file(from, std::filesystem::path(backupDir) / name,
                                    std::filesystem::copy_options::overwrite_existing, copyEc);
-        if (!copyEc)
+        if (copyEc)
+            failed += (failed.empty() ? "" : ", ") + std::string(name);
+        else
             ++copied;
+    }
+    if (!failed.empty())
+    {
+        // A backup that silently skips files is worse than none.
+        errorOut = "Backup incomplete - could not copy: " + failed + ".";
+        audit("data.backup", backupDir + " (incomplete: " + failed + ")", false);
+        return false;
     }
     if (copied == 0)
     {
@@ -1421,9 +1488,11 @@ bool RentalManager::recordMaintenance(const std::string &carName, const std::str
         errorOut = "Car is rented; it cannot be serviced now.";
         return false;
     }
-    if (cost < 0)
+    if (!validation::isValidCost(cost, errorOut) || !validation::isValidNote(description, errorOut))
+        return false;
+    if (!Date::isCalendarDate(date))
     {
-        errorOut = "Cost cannot be negative.";
+        errorOut = "Date must be a real calendar day written YYYY-MM-DD.";
         return false;
     }
 
@@ -1466,11 +1535,13 @@ bool RentalManager::exportMonthlyReport(int year, int month, const std::string &
     // Three sections, in the order the screen shows them. Same
     // default double formatting as every other CSV report.
     file << "month,rentals,revenue,discounts,lateFees\n"
-         << report.month << ',' << report.rentalsCompleted << ',' << report.revenue << ','
-         << report.discountGiven << ',' << report.lateFees << '\n';
+         << report.month << ',' << report.rentalsCompleted << ','
+         << csv::formatMoney(report.revenue) << ',' << csv::formatMoney(report.discountGiven) << ','
+         << csv::formatMoney(report.lateFees) << '\n';
     file << "car,rentals,revenue\n";
     for (const CarRevenue &car : report.perCar)
-        file << car.name << ',' << car.rentals << ',' << car.revenue << '\n';
+        file << csv::escapeForSpreadsheet(car.name) << ',' << car.rentals << ','
+             << csv::formatMoney(car.revenue) << '\n';
     file << "day,rentals\n";
     for (const NamedCount &day : report.perDay)
         file << day.label << ',' << day.count << '\n';
@@ -1567,13 +1638,20 @@ bool RentalManager::exportFleetReport(const std::string &path) const
 
     // Name-sorted via the AVL in-order walk, so two exports of the
     // same state are byte-identical (diff-friendly).
+    // Text cells go through the spreadsheet-safe escaper (a car named
+    // "=HYPERLINK(...)" must not become a live formula in Excel); money
+    // is printed to the cent instead of 6 significant digits. (v3.15.0)
     file << "name,brand,pricePerDay,status,income,maintenanceCost,netRevenue\n";
     forEachCarSorted(
         [&](Car *car)
         {
-            file << car->name() << ',' << car->brand() << ',' << car->pricePerDay() << ','
-                 << toString(car->status()) << ',' << car->totalIncome() << ','
-                 << car->maintenanceCost() << ',' << car->netRevenue() << '\n';
+            file << csv::joinEscaped({csv::escapeForSpreadsheet(car->name()),
+                                      csv::escapeForSpreadsheet(car->brand()),
+                                      csv::formatMoney(car->pricePerDay()), toString(car->status()),
+                                      csv::formatMoney(car->totalIncome()),
+                                      csv::formatMoney(car->maintenanceCost()),
+                                      csv::formatMoney(car->netRevenue())})
+                 << '\n';
         });
     audit("export.fleet", path);
     return true;
@@ -1607,9 +1685,12 @@ bool RentalManager::exportBookingReport(const std::string &path) const
 
     file << "id,carName,customer,startDate,endDate,durationDays\n";
     for (const Reservation *r : bookings)
-        file << r->id() << ',' << r->car()->name() << ',' << r->customer()->username() << ','
-             << Date::toISO(r->startDate()) << ',' << Date::toISO(r->endDate()) << ','
-             << r->durationDays() << '\n';
+        file << csv::joinEscaped({std::to_string(r->id()),
+                                  csv::escapeForSpreadsheet(r->car()->name()),
+                                  csv::escapeForSpreadsheet(r->customer()->username()),
+                                  Date::toISO(r->startDate()), Date::toISO(r->endDate()),
+                                  std::to_string(r->durationDays())})
+             << '\n';
     audit("export.bookings", path);
     return true;
 }
@@ -1638,8 +1719,9 @@ bool RentalManager::exportLoyaltyReport(const std::string &path) const
             profile.points = customer->loyaltyPoints();
             profile.lifetimePoints = customer->lifetimePoints();
             profile.completedRentals = customer->completedRentals();
-            file << customer->username() << ',' << toString(profile.tier()) << ',' << profile.points
-                 << ',' << profile.lifetimePoints << ',' << profile.completedRentals << ','
+            file << csv::escapeForSpreadsheet(customer->username()) << ','
+                 << toString(profile.tier()) << ',' << profile.points << ','
+                 << profile.lifetimePoints << ',' << profile.completedRentals << ','
                  << profile.pointsToNextTier() << '\n';
         });
     audit("export.loyalty", path);
@@ -1656,324 +1738,592 @@ bool RentalManager::hasDataOnDisk(const std::string &dataDir) const
     return users.good();
 }
 
+/* ------------------------------------------------------------
+ *  Saving (v3.15.0): every file is rendered in memory with the
+ *  shared RFC 4180 codec, then swapped in atomically. Money keeps
+ *  full precision (csv::formatNumber) instead of the six significant
+ *  digits the default stream formatting used to keep.
+ * ------------------------------------------------------------ */
+bool RentalManager::saveData(const std::string &dataDir, std::string &errorOut) const
+{
+    using csv::escape;
+    using csv::formatNumber;
+
+    /* ---- users.csv (customer rows also carry loyalty, v2.7.0) ----
+     * Username-sorted: the hash-table walk order depends on the bucket
+     * layout, a sorted file is deterministic and diff-friendly. */
+    std::ostringstream users;
+    users << "username,salt,hash,role,blocked,failedLogins,balance"
+             ",loyaltyPoints,lifetimePoints,completedRentals,licenseExpiry\n";
+    std::vector<const User *> sortedUsers;
+    userIndex_.forEach([&](const std::string &, User *u) { sortedUsers.push_back(u); });
+    std::sort(sortedUsers.begin(), sortedUsers.end(),
+              [](const User *a, const User *b) { return a->username() < b->username(); });
+    for (const User *u : sortedUsers)
+    {
+        double balance = 0.0;
+        int points = 0, lifetime = 0, rentals = 0;
+        std::string licenseIso;
+        if (u->role() == "Customer")
+        {
+            const Customer *c = static_cast<const Customer *>(u);
+            balance = c->balance();
+            points = c->loyaltyPoints();
+            lifetime = c->lifetimePoints();
+            rentals = c->completedRentals();
+            if (c->licenseExpiry() > 0)
+                licenseIso = Date::toISO(c->licenseExpiry());
+        }
+        users << csv::joinEscaped({escape(u->username()), escape(u->salt()),
+                                   escape(u->passwordHash()), escape(u->role()),
+                                   u->isBlocked() ? "1" : "0", std::to_string(u->failedLogins()),
+                                   formatNumber(balance), std::to_string(points),
+                                   std::to_string(lifetime), std::to_string(rentals), licenseIso})
+              << '\n';
+    }
+
+    /* ---- cars.csv + maintenance.csv (insertion order) ---- */
+    std::ostringstream cars;
+    cars << "name,brand,pricePerDay,status,income,maintenanceCost"
+            ",odometerKm,serviceIntervalKm,lastServiceKm\n";
+    std::ostringstream maintenance;
+    maintenance << "carName,date,description,cost\n";
+    forEachCar(
+        [&](Car *c)
+        {
+            cars << csv::joinEscaped(
+                        {escape(c->name()), escape(c->brand()), formatNumber(c->pricePerDay()),
+                         std::to_string(static_cast<int>(c->status())),
+                         formatNumber(c->totalIncome()), formatNumber(c->maintenanceCost()),
+                         std::to_string(c->odometerKm()), std::to_string(c->serviceIntervalKm()),
+                         std::to_string(c->lastServiceKm())})
+                 << '\n';
+            for (const MaintenanceRecord &m : c->maintenanceLog())
+                maintenance << csv::joinEscaped({escape(c->name()), escape(m.date),
+                                                 escape(m.description), formatNumber(m.cost)})
+                            << '\n';
+        });
+
+    /* ---- reservations.csv + waitlist.csv ---- */
+    std::ostringstream reservations;
+    reservations << "id,carName,customer,requestTime,startDate,endDate,seriesId\n";
+    std::ostringstream waitlist;
+    waitlist << "carName,customer,startDate,endDate,joinOrder\n";
+    forEachCar(
+        [&](Car *c)
+        {
+            // Service order within a car: diff-friendly and the order
+            // the heap would hand the bookings out in anyway.
+            std::vector<const Reservation *> queued;
+            c->forEachReservation([&](const Reservation *r) { queued.push_back(r); });
+            std::sort(queued.begin(), queued.end(), [](const Reservation *a, const Reservation *b)
+                      { return a->hasHigherPriorityThan(b); });
+            for (const Reservation *r : queued)
+                reservations << csv::joinEscaped(
+                                    {std::to_string(r->id()), escape(c->name()),
+                                     escape(r->customer()->username()),
+                                     std::to_string(r->requestTime()), Date::toISO(r->startDate()),
+                                     Date::toISO(r->endDate()), std::to_string(r->seriesId())})
+                             << '\n';
+
+            std::vector<const WaitlistEntry *> wishes;
+            c->forEachWaitlistEntry([&](const WaitlistEntry *e) { wishes.push_back(e); });
+            std::sort(wishes.begin(), wishes.end(),
+                      [](const WaitlistEntry *a, const WaitlistEntry *b)
+                      { return a->hasHigherPriorityThan(b); });
+            for (const WaitlistEntry *e : wishes)
+                waitlist << csv::joinEscaped({escape(c->name()), escape(e->customer()->username()),
+                                              Date::toISO(e->startDate()),
+                                              Date::toISO(e->endDate()),
+                                              std::to_string(e->joinOrder())})
+                         << '\n';
+        });
+
+    const std::string contents[7] = {users.str(),     cars.str(),        reservations.str(),
+                                     waitlist.str(),  maintenance.str(), auditLog_.toCSV(),
+                                     history_.toCSV()};
+    for (std::size_t i = 0; i < 7; ++i)
+    {
+        std::string error;
+        if (!writeFileAtomically(dataDir + "/" + kStateFiles[i], contents[i], error))
+        {
+            errorOut = error;
+            return false;
+        }
+    }
+    return true;
+}
+
 bool RentalManager::saveData(const std::string &dataDir) const
 {
-    std::filesystem::create_directories(dataDir); // portable mkdir -p
+    std::string ignored;
+    return saveData(dataDir, ignored);
+}
 
-    /* ---- users.csv (customer rows also carry loyalty, v2.7.0) ---- */
+/* ------------------------------------------------------------
+ *  Loading (v3.15.0): one tolerant pass per file. A row whose
+ *  identity is broken (unknown role, duplicate key, dangling
+ *  reference, impossible dates, overlapping booking) is skipped;
+ *  a damaged counter falls back to a safe default. Both are
+ *  recorded in the LoadReport — nothing throws, nothing crashes.
+ * ------------------------------------------------------------ */
+namespace
+{
+
+/// Open `path` (binary, so CRLF files reach the reader intact) for the
+/// shared CSV reader. False when the file is absent - always a legal
+/// state here: every file but users.csv is optional.
+bool openCsv(const std::string &path, std::ifstream &file)
+{
+    file.open(path, std::ios::binary);
+    return static_cast<bool>(file);
+}
+
+/// "fieldname 'value'" fragment for load messages, truncated so a
+/// corrupt multi-kilobyte field cannot flood the console.
+std::string showField(const std::string &value)
+{
+    std::string shown = value.size() > 40 ? value.substr(0, 40) + "..." : value;
+    for (char &c : shown)
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F)
+            c = '?';
+    return "'" + shown + "'";
+}
+
+} // namespace
+
+void RentalManager::noteLoadProblem(const std::string &file, std::size_t line,
+                                    const std::string &what, bool rowSkipped)
+{
+    if (rowSkipped)
+        ++loadReport_.rowsSkipped;
+    else
+        ++loadReport_.fieldsRepaired;
+    constexpr std::size_t kMaxMessages = 50;
+    if (loadReport_.messages.size() < kMaxMessages)
+        loadReport_.messages.push_back(file + ":" + std::to_string(line) + ": " + what +
+                                       (rowSkipped ? " - row skipped" : " - default used"));
+}
+
+void RentalManager::loadUsers(const std::string &path)
+{
+    std::ifstream file;
+    if (!openCsv(path, file))
+        return;
+    csv::Reader reader(file);
+    std::vector<std::string> f;
+    reader.next(f); // header
+    while (reader.next(f))
     {
-        std::ofstream file(dataDir + "/users.csv");
-        if (!file)
-            return false;
-        file << "username,salt,hash,role,blocked,failedLogins,balance"
-                ",loyaltyPoints,lifetimePoints,completedRentals,licenseExpiry\n";
-        userIndex_.forEach(
-            [&](const std::string &, User *u)
+        if (csv::isBlankRecord(f))
+            continue;
+        const std::size_t line = reader.recordLine();
+        // Legacy shapes: 7 columns (pre-2.7.0), 10 (pre-3.12.0), 11.
+        if (f.size() < 7)
+        {
+            noteLoadProblem("users.csv", line, "too few columns", true);
+            continue;
+        }
+        f.resize(11);
+        const std::string &username = f[0];
+        const std::string &role = f[3];
+        if (username.empty())
+        {
+            noteLoadProblem("users.csv", line, "empty username", true);
+            continue;
+        }
+        if (role != "Customer" && role != "Staff" && role != "Manager")
+        {
+            noteLoadProblem("users.csv", line, "unknown role " + showField(role), true);
+            continue;
+        }
+        if (userIndex_.contains(username))
+        {
+            noteLoadProblem("users.csv", line, "duplicate username " + showField(username), true);
+            continue;
+        }
+
+        int failedLogins = 0;
+        if (!csv::parseInt(f[5], failedLogins) || failedLogins < 0)
+        {
+            noteLoadProblem("users.csv", line, "bad failedLogins " + showField(f[5]), false);
+            failedLogins = 0;
+        }
+
+        User *user = nullptr;
+        if (role == "Customer")
+        {
+            Customer *c = new Customer(username);
+            double balance = 0.0;
+            if (!csv::parseDouble(f[6], balance))
             {
-                double balance = 0.0;
-                int points = 0, lifetime = 0, rentals = 0;
-                std::string licenseIso;
-                if (u->role() == "Customer")
+                noteLoadProblem("users.csv", line, "bad balance " + showField(f[6]), false);
+                balance = 0.0;
+            }
+            c->setBalance(balance);
+
+            // Loyalty columns since v2.7.0 - absent on legacy rows,
+            // which default to all-zero (the pre-2.7.0 behaviour).
+            int counters[3] = {0, 0, 0};
+            for (int k = 0; k < 3; ++k)
+            {
+                const std::string &text = f[7 + k];
+                if (text.empty())
+                    continue;
+                if (!csv::parseInt(text, counters[k]) || counters[k] < 0)
                 {
-                    const Customer *c = static_cast<const Customer *>(u);
-                    balance = c->balance();
-                    points = c->loyaltyPoints();
-                    lifetime = c->lifetimePoints();
-                    rentals = c->completedRentals();
-                    if (c->licenseExpiry() > 0)
-                        licenseIso = Date::toISO(c->licenseExpiry());
+                    noteLoadProblem("users.csv", line, "bad loyalty counter " + showField(text),
+                                    false);
+                    counters[k] = 0;
                 }
-                file << u->username() << ',' << u->salt() << ',' << u->passwordHash() << ','
-                     << u->role() << ',' << (u->isBlocked() ? 1 : 0) << ',' << u->failedLogins()
-                     << ',' << balance << ',' << points << ',' << lifetime << ',' << rentals << ','
-                     << licenseIso << '\n';
-            });
-    }
+            }
+            c->restoreLoyalty(counters[0], counters[1], counters[2]);
 
-    /* ---- cars.csv ---- */
-    {
-        std::ofstream file(dataDir + "/cars.csv");
-        if (!file)
-            return false;
-        file << "name,brand,pricePerDay,status,income,maintenanceCost"
-                ",odometerKm,serviceIntervalKm,lastServiceKm\n";
-        carOrder_.forEach(
-            [&](const std::string &name)
+            // License expiry since v3.12.0 - absent on legacy rows,
+            // which stay unchecked (expiry serial 0).
+            int expirySerial = 0;
+            if (!f[10].empty() && !Date::parseISO(f[10], expirySerial))
             {
-                Car *const *slot = carIndex_.find(name);
-                if (!slot)
-                    return;
-                Car *c = *slot;
-                file << c->name() << ',' << c->brand() << ',' << c->pricePerDay() << ','
-                     << static_cast<int>(c->status()) << ',' << c->totalIncome() << ','
-                     << c->maintenanceCost() << ',' << c->odometerKm() << ','
-                     << c->serviceIntervalKm() << ',' << c->lastServiceKm() << '\n';
-            });
-    }
+                noteLoadProblem("users.csv", line, "bad licenseExpiry " + showField(f[10]), false);
+                expirySerial = 0;
+            }
+            c->setLicenseExpiry(expirySerial);
+            user = c;
+        }
+        else if (role == "Staff")
+            user = new Staff(username);
+        else
+            user = new Manager(username);
 
-    /* ---- reservations.csv ---- */
+        user->restoreCredentials(f[1], f[2], f[4] == "1", failedLogins);
+        userIndex_.insert(username, user);
+    }
+}
+
+void RentalManager::loadCars(const std::string &path)
+{
+    std::ifstream file;
+    if (!openCsv(path, file))
+        return;
+    csv::Reader reader(file);
+    std::vector<std::string> f;
+    reader.next(f); // header
+    while (reader.next(f))
     {
-        std::ofstream file(dataDir + "/reservations.csv");
-        if (!file)
-            return false;
-        file << "id,carName,customer,requestTime,startDate,endDate,seriesId\n";
-        carOrder_.forEach(
-            [&](const std::string &name)
+        if (csv::isBlankRecord(f))
+            continue;
+        const std::size_t line = reader.recordLine();
+        // Legacy shape: 6 columns (pre-3.12.0) - the service columns
+        // default to 0 km / 10000 km / never serviced.
+        if (f.size() < 6)
+        {
+            noteLoadProblem("cars.csv", line, "too few columns", true);
+            continue;
+        }
+        f.resize(9);
+        const std::string &name = f[0];
+        if (name.empty())
+        {
+            noteLoadProblem("cars.csv", line, "empty car name", true);
+            continue;
+        }
+        if (carIndex_.contains(name))
+        {
+            noteLoadProblem("cars.csv", line, "duplicate car " + showField(name), true);
+            continue;
+        }
+        double price = 0.0;
+        if (!csv::parseDouble(f[2], price) || price < 0.0)
+        {
+            noteLoadProblem("cars.csv", line, "bad pricePerDay " + showField(f[2]), true);
+            continue;
+        }
+
+        Car *car = new Car(name, f[1], price);
+
+        int status = 0;
+        if (!csv::parseInt(f[3], status) || status < 0 || status > 3)
+        {
+            // Out-of-range statuses used to index the analytics arrays
+            // out of bounds; the queue decides the status below.
+            noteLoadProblem("cars.csv", line, "bad status " + showField(f[3]), false);
+            status = 0;
+        }
+        car->setStatus(static_cast<CarStatus>(status));
+
+        double income = 0.0, maintenanceCost = 0.0;
+        if (!csv::parseDouble(f[4], income))
+        {
+            noteLoadProblem("cars.csv", line, "bad income " + showField(f[4]), false);
+            income = 0.0;
+        }
+        if (!csv::parseDouble(f[5], maintenanceCost) || maintenanceCost < 0.0)
+        {
+            noteLoadProblem("cars.csv", line, "bad maintenanceCost " + showField(f[5]), false);
+            maintenanceCost = 0.0;
+        }
+        car->addIncome(income);
+        car->addMaintenanceCost(maintenanceCost);
+
+        int service[3] = {0, 10000, 0};
+        for (int k = 0; k < 3; ++k)
+        {
+            const std::string &text = f[6 + k];
+            int value = service[k];
+            if (!text.empty() && (!csv::parseInt(text, value) || value < 0))
             {
-                const Car *const *slot = carIndex_.find(name);
-                if (!slot)
-                    return;
-                (*slot)->forEachReservation(
-                    [&](const Reservation *r)
-                    {
-                        file << r->id() << ',' << name << ',' << r->customer()->username() << ','
-                             << r->requestTime() << ',' << Date::toISO(r->startDate()) << ','
-                             << Date::toISO(r->endDate()) << ',' << r->seriesId() << '\n';
-                    });
-            });
+                noteLoadProblem("cars.csv", line, "bad service column " + showField(text), false);
+                value = service[k];
+            }
+            service[k] = value;
+        }
+        car->restoreService(service[0], service[1], service[2]);
+
+        carIndex_.insert(name, car);
+        carOrder_.pushBack(name);
     }
+}
 
-    /* ---- audit_log.csv (append-only trail, v2.5.0) ---- */
-    auditLog_.saveCSV(dataDir + "/audit_log.csv");
-
-    /* ---- rental_history.csv (completed rentals, v3.0.0) ---- */
-    history_.saveCSV(dataDir + "/rental_history.csv");
-
-    /* ---- waitlist.csv (customer wishes queue, v2.6.0) ---- */
+void RentalManager::loadReservations(const std::string &path)
+{
+    std::ifstream file;
+    if (!openCsv(path, file))
+        return;
+    csv::Reader reader(file);
+    std::vector<std::string> f;
+    std::vector<int> seenIds;
+    reader.next(f); // header
+    while (reader.next(f))
     {
-        std::ofstream file(dataDir + "/waitlist.csv");
-        if (!file)
-            return false;
-        file << "carName,customer,startDate,endDate,joinOrder\n";
-        // Insertion order + heap order: a stable, reproducible dump.
-        carOrder_.forEach(
-            [&](const std::string &name)
-            {
-                const Car *const *slot = carIndex_.find(name);
-                if (!slot)
-                    return;
-                (*slot)->forEachWaitlistEntry(
-                    [&](const WaitlistEntry *e)
-                    {
-                        file << name << ',' << e->customer()->username() << ','
-                             << Date::toISO(e->startDate()) << ',' << Date::toISO(e->endDate())
-                             << ',' << e->joinOrder() << '\n';
-                    });
-            });
-    }
+        if (csv::isBlankRecord(f))
+            continue;
+        const std::size_t line = reader.recordLine();
+        // Legacy shape: 6 columns (pre-3.0.0) - seriesId loads as 0.
+        if (f.size() < 6)
+        {
+            noteLoadProblem("reservations.csv", line, "too few columns", true);
+            continue;
+        }
+        f.resize(7);
 
-    return true;
+        int id = 0;
+        if (!csv::parseInt(f[0], id) || id < 1)
+        {
+            noteLoadProblem("reservations.csv", line, "bad id " + showField(f[0]), true);
+            continue;
+        }
+        if (std::find(seenIds.begin(), seenIds.end(), id) != seenIds.end())
+        {
+            noteLoadProblem("reservations.csv", line, "duplicate id " + showField(f[0]), true);
+            continue;
+        }
+
+        Car **carSlot = carIndex_.find(f[1]);
+        User **userSlot = userIndex_.find(f[2]);
+        if (!carSlot || !userSlot)
+        {
+            noteLoadProblem("reservations.csv", line, "unknown car or customer", true);
+            continue;
+        }
+        // Only customers can hold bookings. Before v3.15.0 a row naming
+        // a Staff/Manager account was static_cast to Customer and the
+        // next return wrote past the end of that object.
+        if ((*userSlot)->role() != "Customer")
+        {
+            noteLoadProblem("reservations.csv", line, showField(f[2]) + " is not a customer", true);
+            continue;
+        }
+
+        // startDate/endDate: ISO dates since 2.3.0, day numbers
+        // before that — accept both so old data files keep loading.
+        int start = 0, end = 0;
+        if (!Date::parseFlexible(f[4], start) || !Date::parseFlexible(f[5], end) || start > end)
+        {
+            noteLoadProblem("reservations.csv", line, "bad date range", true);
+            continue;
+        }
+        Car *car = *carSlot;
+        if (car->hasOverlap(start, end))
+        {
+            // The scheduler's double-booking guarantee must hold.
+            noteLoadProblem("reservations.csv", line,
+                            "overlaps another booking on " + showField(f[1]), true);
+            continue;
+        }
+
+        int requestTime = id;
+        if (!csv::parseInt(f[3], requestTime))
+        {
+            noteLoadProblem("reservations.csv", line, "bad requestTime " + showField(f[3]), false);
+            requestTime = id;
+        }
+        int seriesId = 0;
+        if (!f[6].empty() && (!csv::parseInt(f[6], seriesId) || seriesId < 0))
+        {
+            noteLoadProblem("reservations.csv", line, "bad seriesId " + showField(f[6]), false);
+            seriesId = 0;
+        }
+
+        Reservation *r =
+            new Reservation(static_cast<Customer *>(*userSlot), car, id, requestTime, start, end);
+        r->setSeriesId(seriesId);
+        car->reinsertReservation(r);
+        seenIds.push_back(id);
+        reservationCounter_ = std::max(reservationCounter_, id);
+        seriesCounter_ = std::max(seriesCounter_, seriesId);
+    }
+}
+
+void RentalManager::loadWaitlist(const std::string &path)
+{
+    std::ifstream file;
+    if (!openCsv(path, file))
+        return; // absent on fresh installs and pre-2.6.0 saves
+    csv::Reader reader(file);
+    std::vector<std::string> f;
+    reader.next(f); // header
+    while (reader.next(f))
+    {
+        if (csv::isBlankRecord(f))
+            continue;
+        const std::size_t line = reader.recordLine();
+        if (f.size() < 5)
+        {
+            noteLoadProblem("waitlist.csv", line, "too few columns", true);
+            continue;
+        }
+        Car **carSlot = carIndex_.find(f[0]);
+        User **userSlot = userIndex_.find(f[1]);
+        if (!carSlot || !userSlot || (*userSlot)->role() != "Customer")
+        {
+            noteLoadProblem("waitlist.csv", line, "unknown car or customer", true);
+            continue;
+        }
+        int start = 0, end = 0;
+        if (!Date::parseFlexible(f[2], start) || !Date::parseFlexible(f[3], end) || start > end)
+        {
+            noteLoadProblem("waitlist.csv", line, "bad date range", true);
+            continue;
+        }
+        int order = 0;
+        if (!csv::parseInt(f[4], order) || order < 1)
+        {
+            noteLoadProblem("waitlist.csv", line, "bad joinOrder " + showField(f[4]), false);
+            order = waitlistCounter_ + 1;
+        }
+        waitlistCounter_ = std::max(waitlistCounter_, order);
+        (*carSlot)->reinsertWaitlistEntry(
+            new WaitlistEntry(static_cast<Customer *>(*userSlot), *carSlot, order, start, end));
+    }
+}
+
+void RentalManager::loadMaintenance(const std::string &path)
+{
+    std::ifstream file;
+    if (!openCsv(path, file))
+        return; // absent before v3.15.0: the cost totals in cars.csv still load
+    csv::Reader reader(file);
+    std::vector<std::string> f;
+    reader.next(f); // header
+    while (reader.next(f))
+    {
+        if (csv::isBlankRecord(f))
+            continue;
+        const std::size_t line = reader.recordLine();
+        double cost = 0.0;
+        if (f.size() < 4 || !csv::parseDouble(f[3], cost) || cost < 0.0)
+        {
+            noteLoadProblem("maintenance.csv", line, "malformed record", true);
+            continue;
+        }
+        Car **carSlot = carIndex_.find(f[0]);
+        if (!carSlot)
+        {
+            noteLoadProblem("maintenance.csv", line, "unknown car " + showField(f[0]), true);
+            continue;
+        }
+        (*carSlot)->restoreMaintenanceRecord(f[1], f[2], cost);
+    }
+}
+
+/// After loading, every car's status must agree with its queue: the
+/// status column is advisory, the bookings are the truth.
+void RentalManager::reconcileCarStatuses()
+{
+    forEachCar(
+        [&](Car *car)
+        {
+            if (car->status() == CarStatus::Maintenance)
+                return;
+            if (car->status() == CarStatus::Rented && !car->hasReservations())
+            {
+                // Out with a customer, but the active booking is gone:
+                // nothing could ever process the return.
+                noteLoadProblem("cars.csv", 0,
+                                showField(car->name()) + " is RENTED without an active booking",
+                                false);
+                car->setStatus(CarStatus::Available);
+                return;
+            }
+            if (car->status() != CarStatus::Rented)
+                car->refreshStatus();
+        });
 }
 
 bool RentalManager::loadData(const std::string &dataDir)
 {
     clearAll();
-    auditLog_.loadCSV(dataDir + "/audit_log.csv");     // absent on fresh runs
-    history_.loadCSV(dataDir + "/rental_history.csv"); // absent on pre-3.0.0 saves
+    loadReport_ = LoadReport{};
 
-    /* ---- users first (reservations reference them) ---- */
+    std::ifstream probe(dataDir + "/users.csv", std::ios::binary);
+    if (!probe)
+        return false; // fresh install - the caller seeds the demo state
+    probe.close();
+
+    auditLog_.loadCSV(dataDir + "/audit_log.csv"); // absent on fresh runs
+    std::size_t historySkipped = 0;
+    history_.loadCSV(dataDir + "/rental_history.csv", &historySkipped);
+    for (std::size_t i = 0; i < historySkipped; ++i)
+        noteLoadProblem("rental_history.csv", 0, "malformed ledger record", true);
+
+    // Users first (bookings reference them), then cars, bookings,
+    // wishes and the maintenance records.
+    loadUsers(dataDir + "/users.csv");
+    loadCars(dataDir + "/cars.csv");
+    loadReservations(dataDir + "/reservations.csv");
+    loadWaitlist(dataDir + "/waitlist.csv");
+    loadMaintenance(dataDir + "/maintenance.csv");
+    reconcileCarStatuses();
+
+    // Skipped rows disappear from disk at the next save - keep the
+    // untouched originals first.
+    if (loadReport_.rowsSkipped > 0)
     {
-        std::ifstream file(dataDir + "/users.csv");
-        if (!file)
-            return false;
-
-        std::string line;
-        std::getline(file, line); // header
-        while (std::getline(file, line))
+        std::time_t now = std::time(nullptr);
+        std::tm tm{};
+#ifdef _WIN32
+        localtime_s(&tm, &now);
+#else
+        localtime_r(&now, &tm);
+#endif
+        char stamp[32];
+        std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
+        const std::string copyDir = dataDir + "/backups/load-repair-" + stamp;
+        std::error_code ec;
+        std::filesystem::create_directories(copyDir, ec);
+        int copied = 0;
+        for (const char *name : kStateFiles)
         {
-            if (line.empty())
-                continue;
-            std::stringstream ss(line);
-            std::string username, salt, hash, role, blockedStr, failedStr, balanceStr, pointsStr,
-                lifetimeStr, rentalsStr, licenseStr;
-            std::getline(ss, username, ',');
-            std::getline(ss, salt, ',');
-            std::getline(ss, hash, ',');
-            std::getline(ss, role, ',');
-            std::getline(ss, blockedStr, ',');
-            std::getline(ss, failedStr, ',');
-            std::getline(ss, balanceStr, ',');
-            // Loyalty columns since v2.7.0 — absent on legacy rows,
-            // which default to all-zero (the pre-2.7.0 behaviour).
-            std::getline(ss, pointsStr, ',');
-            std::getline(ss, lifetimeStr, ',');
-            std::getline(ss, rentalsStr, ',');
-            // License expiry since v3.12.0 - absent on legacy rows,
-            // which stay unchecked (expiry serial 0).
-            std::getline(ss, licenseStr, ',');
-
-            auto toIntOr = [](const std::string &text, int fallback)
-            {
-                try
-                {
-                    return text.empty() ? fallback : std::stoi(text);
-                }
-                catch (...)
-                {
-                    return fallback; // corrupt row -> default, don't crash
-                }
-            };
-
-            User *user = nullptr;
-            if (role == "Customer")
-            {
-                Customer *c = new Customer(username);
-                c->setBalance(std::stod(balanceStr));
-                c->restoreLoyalty(toIntOr(pointsStr, 0), toIntOr(lifetimeStr, 0),
-                                  toIntOr(rentalsStr, 0));
-                int expirySerial = 0;
-                if (!licenseStr.empty())
-                    Date::parseISO(licenseStr, expirySerial);
-                c->setLicenseExpiry(expirySerial);
-                user = c;
-            }
-            else if (role == "Staff")
-                user = new Staff(username);
-            else if (role == "Manager")
-                user = new Manager(username);
-            else
-                continue;
-
-            user->restoreCredentials(salt, hash, blockedStr == "1", std::stoi(failedStr));
-            userIndex_.insert(username, user);
+            const std::filesystem::path from = std::filesystem::path(dataDir) / name;
+            std::error_code copyEc;
+            if (std::filesystem::exists(from, copyEc) &&
+                std::filesystem::copy_file(from, std::filesystem::path(copyDir) / name,
+                                           std::filesystem::copy_options::overwrite_existing,
+                                           copyEc))
+                ++copied;
         }
-    }
-
-    /* ---- cars ---- */
-    {
-        std::ifstream file(dataDir + "/cars.csv");
-        if (!file)
-            return true; // users-only state is still a valid load
-
-        std::string line;
-        std::getline(file, line);
-        while (std::getline(file, line))
-        {
-            if (line.empty())
-                continue;
-            std::stringstream ss(line);
-            std::string name, brand, priceStr, statusStr, incomeStr, maintStr;
-            std::getline(ss, name, ',');
-            std::getline(ss, brand, ',');
-            std::getline(ss, priceStr, ',');
-            std::getline(ss, statusStr, ',');
-            std::getline(ss, incomeStr, ',');
-            std::getline(ss, maintStr, ',');
-            // Service columns since v3.12.0 - legacy rows default to
-            // 0 km / 10000 km / never serviced.
-            std::string odometerStr, intervalStr, lastServiceStr;
-            std::getline(ss, odometerStr, ',');
-            std::getline(ss, intervalStr, ',');
-            std::getline(ss, lastServiceStr, ',');
-            auto toIntOr = [](const std::string &text, int fallback)
-            {
-                try
-                {
-                    return text.empty() ? fallback : std::stoi(text);
-                }
-                catch (...)
-                {
-                    return fallback;
-                }
-            };
-
-            Car *car = new Car(name, brand, std::stod(priceStr));
-            car->setStatus(static_cast<CarStatus>(std::stoi(statusStr)));
-            car->addIncome(std::stod(incomeStr));
-            car->addMaintenanceCost(std::stod(maintStr));
-            car->restoreService(toIntOr(odometerStr, 0), toIntOr(intervalStr, 10000),
-                                toIntOr(lastServiceStr, 0));
-            carIndex_.insert(name, car);
-            carOrder_.pushBack(name);
-        }
-    }
-
-    /* ---- reservations last (need users + cars) ---- */
-    {
-        std::ifstream file(dataDir + "/reservations.csv");
-        if (!file)
-            return true;
-
-        std::string line;
-        std::getline(file, line);
-        while (std::getline(file, line))
-        {
-            if (line.empty())
-                continue;
-            std::stringstream ss(line);
-            std::string idStr, carName, customerName, reqStr, startStr, endStr;
-            std::getline(ss, idStr, ',');
-            std::getline(ss, carName, ',');
-            std::getline(ss, customerName, ',');
-            std::getline(ss, reqStr, ',');
-            std::getline(ss, startStr, ',');
-            std::getline(ss, endStr, ',');
-            // Series tag since v3.0.0 — absent on pre-3.0.0 rows,
-            // which load as 0 (a one-off booking).
-            std::string seriesStr;
-            std::getline(ss, seriesStr, ',');
-
-            Car **carSlot = carIndex_.find(carName);
-            User **userSlot = userIndex_.find(customerName);
-            if (!carSlot || !userSlot)
-                continue; // dangling booking -> drop it, don't crash
-
-            int id = std::stoi(idStr);
-            reservationCounter_ = std::max(reservationCounter_, id);
-
-            // startDate/endDate: ISO dates since 2.3.0, day numbers
-            // before that — accept both so old data files keep loading.
-            int start = 0, end = 0;
-            if (!Date::parseFlexible(startStr, start) || !Date::parseFlexible(endStr, end) ||
-                start > end)
-                continue; // corrupt row -> drop it, don't crash
-
-            Reservation *r = new Reservation(static_cast<Customer *>(*userSlot), *carSlot, id,
-                                             std::stoi(reqStr), start, end);
-            const int seriesId = seriesStr.empty() ? 0 : std::stoi(seriesStr);
-            r->setSeriesId(seriesId);
-            seriesCounter_ = std::max(seriesCounter_, seriesId);
-            (*carSlot)->reinsertReservation(r);
-        }
-    }
-
-    /* ---- waitlist last (needs users + cars) ---- */
-    {
-        std::ifstream file(dataDir + "/waitlist.csv");
-        if (!file)
-            return true; // absent on fresh installs and pre-2.6.0 saves
-
-        std::string line;
-        std::getline(file, line); // header
-        while (std::getline(file, line))
-        {
-            if (line.empty())
-                continue;
-            std::stringstream ss(line);
-            std::string carName, customerName, startStr, endStr, orderStr;
-            std::getline(ss, carName, ',');
-            std::getline(ss, customerName, ',');
-            std::getline(ss, startStr, ',');
-            std::getline(ss, endStr, ',');
-            std::getline(ss, orderStr, ',');
-
-            Car **carSlot = carIndex_.find(carName);
-            User **userSlot = userIndex_.find(customerName);
-            if (!carSlot || !userSlot || (*userSlot)->role() != "Customer")
-                continue; // dangling wish -> drop it, don't crash
-
-            int start = 0, end = 0;
-            if (!Date::parseFlexible(startStr, start) || !Date::parseFlexible(endStr, end) ||
-                start > end)
-                continue; // corrupt row -> drop it, don't crash
-
-            const int order = std::stoi(orderStr);
-            waitlistCounter_ = std::max(waitlistCounter_, order);
-
-            WaitlistEntry *wish =
-                new WaitlistEntry(static_cast<Customer *>(*userSlot), *carSlot, order, start, end);
-            (*carSlot)->reinsertWaitlistEntry(wish);
-        }
+        if (copied > 0)
+            loadReport_.preservedCopy = copyDir;
     }
     return true;
 }

@@ -53,14 +53,23 @@ class AuditLog
 
     /* ---------------- CSV round-trip ---------------- */
 
-    /// Write header + one row per entry to `path`. Fields containing
-    /// commas, quotes or newlines are RFC-4180 quoted.
+    /// The whole trail as CSV text: header + one row per entry.
+    /// Fields containing commas, quotes or newlines are RFC-4180
+    /// quoted. (v3.15.0: the facade writes it atomically.)
+    std::string toCSV() const;
+
+    /// Write toCSV() to `path` atomically (temp file + rename).
     bool saveCSV(const std::string &path) const;
 
-    /// Replace the in-memory trail with the file's contents.
-    /// Returns false when the file cannot be opened (a missing file
-    /// is normal for fresh installs and simply keeps the trail empty).
+    /// Replace the in-memory trail with the file's contents. The trail
+    /// is cleared first (before v3.15.0 a second load appended a
+    /// duplicate copy of every entry). Returns false when the file
+    /// cannot be opened — a missing file is normal for fresh installs
+    /// and leaves the trail empty.
     bool loadCSV(const std::string &path);
+
+    /// Drop every entry (state reload).
+    void clear() { entries_.clear(); }
 
     /// RFC-4180 field quoting (exposed for unit tests).
     static std::string escapeField(const std::string &raw);

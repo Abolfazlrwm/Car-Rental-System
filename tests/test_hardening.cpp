@@ -1,0 +1,544 @@
+/**
+ * ============================================================
+ *  Regression suites for the v3.15.0 engineering audit
+ * ============================================================
+ *  Every finding of the audit that could be reproduced has a test
+ *  here that FAILED against v3.14.0 and passes now: the CSV-injection
+ *  privilege escalation, the startup crashes on corrupt data, the
+ *  lost maintenance history, the type confusion and out-of-bounds
+ *  write reachable from data files, the money precision loss, and
+ *  the codec / validation / atomic-write building blocks that fix
+ *  them.
+ * ============================================================
+ */
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "../manager_system/Analytics.h"
+#include "../manager_system/AtomicFile.h"
+#include "../manager_system/Csv.h"
+#include "../manager_system/Date.h"
+#include "../manager_system/RentalManager.h"
+#include "../manager_system/RestServer.h"
+#include "../manager_system/User.h"
+#include "../manager_system/Validation.h"
+#include "TestFramework.h"
+
+namespace fs = std::filesystem;
+
+namespace
+{
+
+void writeText(const std::string &path, const std::string &body)
+{
+    fs::create_directories(fs::path(path).parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << body;
+}
+
+std::string readText(const std::string &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream all;
+    all << in.rdbuf();
+    return all.str();
+}
+
+std::vector<std::vector<std::string>> parseAll(const std::string &text)
+{
+    std::istringstream in(text);
+    csv::Reader reader(in);
+    std::vector<std::vector<std::string>> rows;
+    std::vector<std::string> fields;
+    while (reader.next(fields))
+        rows.push_back(fields);
+    return rows;
+}
+
+bool reportMentions(const LoadReport &report, const std::string &needle)
+{
+    for (const std::string &m : report.messages)
+        if (m.find(needle) != std::string::npos)
+            return true;
+    return false;
+}
+
+/* ============================================================
+ *  CSV codec
+ * ============================================================ */
+void testCsvCodec()
+{
+    // Plain fields stay byte-identical to the historic output.
+    CHECK_EQ(csv::escape("Benz C200"), std::string("Benz C200"));
+    CHECK_EQ(csv::escape(""), std::string(""));
+    // Quoting rules: comma, quote, CR/LF and edge whitespace.
+    CHECK_EQ(csv::escape("a,b"), std::string("\"a,b\""));
+    CHECK_EQ(csv::escape("say \"hi\""), std::string("\"say \"\"hi\"\"\""));
+    CHECK_EQ(csv::escape("two\nlines"), std::string("\"two\nlines\""));
+    CHECK_EQ(csv::escape(" padded"), std::string("\" padded\""));
+
+    // Formula neutralisation for report cells (OWASP CSV injection).
+    CHECK_EQ(csv::escapeForSpreadsheet("=1+1"), std::string("'=1+1"));
+    CHECK_EQ(csv::escapeForSpreadsheet("+cmd"), std::string("'+cmd"));
+    CHECK_EQ(csv::escapeForSpreadsheet("-2"), std::string("'-2"));
+    CHECK_EQ(csv::escapeForSpreadsheet("@SUM(A1)"), std::string("'@SUM(A1)"));
+    CHECK_EQ(csv::escapeForSpreadsheet("=HYPERLINK(\"x\",\"y\")"),
+             std::string("\"'=HYPERLINK(\"\"x\"\",\"\"y\"\")\""));
+    CHECK_EQ(csv::escapeForSpreadsheet("Peugeot"), std::string("Peugeot"));
+
+    // Round trip through the reader: hostile fields come back exact.
+    const std::vector<std::string> hostile = {
+        "plain", "a,b",    "say \"hi\"", "two\nlines", "crlf\r\nend",
+        "",      " edge ", ",,,",        "\"",         "\xD8\xB9\xD9\x84\xDB\x8C"};
+    std::string line;
+    for (std::size_t i = 0; i < hostile.size(); ++i)
+        line += (i ? "," : "") + csv::escape(hostile[i]);
+    const auto rows = parseAll(line + "\n" + line + "\n");
+    CHECK_EQ(rows.size(), std::size_t(2));
+    if (rows.size() == 2)
+    {
+        CHECK(rows[0] == hostile);
+        CHECK(rows[1] == hostile);
+    }
+
+    // CRLF files, a UTF-8 BOM, blank lines and a missing final newline.
+    const auto crlf = parseAll("\xEF\xBB\xBFh1,h2\r\na,b\r\n\r\nc,\"d,e\"");
+    CHECK_EQ(crlf.size(), std::size_t(4));
+    if (crlf.size() == 4)
+    {
+        CHECK(crlf[0][0] == "h1" && crlf[0][1] == "h2");
+        CHECK(crlf[1][1] == "b"); // no stray '\r'
+        CHECK(csv::isBlankRecord(crlf[2]));
+        CHECK(crlf[3][1] == "d,e");
+    }
+    // A trailing comma is an empty last field.
+    const auto trailing = parseAll("x,\n");
+    CHECK(trailing.size() == 1 && trailing[0].size() == 2 && trailing[0][1].empty());
+
+    // Strict number parsing: no exceptions, no NaN/Inf, no garbage.
+    int i = 0;
+    CHECK(csv::parseInt("42", i) && i == 42);
+    CHECK(csv::parseInt(" -7 ", i) && i == -7);
+    CHECK(!csv::parseInt("", i));
+    CHECK(!csv::parseInt("12abc", i));
+    CHECK(!csv::parseInt("99999999999", i)); // out of int range
+    CHECK(!csv::parseInt("4.5", i));
+    double d = 0.0;
+    CHECK(csv::parseDouble("846.81", d) && approx(d, 846.81));
+    CHECK(csv::parseDouble("1e3", d) && approx(d, 1000.0));
+    CHECK(!csv::parseDouble("nan", d));
+    CHECK(!csv::parseDouble("inf", d));
+    CHECK(!csv::parseDouble("1e999", d));
+    CHECK(!csv::parseDouble("12,5", d));
+    CHECK(!csv::parseDouble(" Turbo", d));
+
+    // Shortest round-trip number formatting.
+    CHECK_EQ(csv::formatNumber(846.81), std::string("846.81"));
+    CHECK_EQ(csv::formatNumber(180), std::string("180"));
+    CHECK_EQ(csv::formatNumber(0.0), std::string("0"));
+    CHECK_EQ(csv::formatNumber(-0.0), std::string("0"));
+    CHECK_EQ(csv::formatNumber(123456.78), std::string("123456.78")); // was "123457"
+    CHECK_EQ(csv::formatNumber(1318.086), std::string("1318.086"));   // was "1318.09"
+    CHECK_EQ(csv::formatNumber(std::nan("")), std::string("0"));
+
+    // Money for reports: cents, no binary noise, no lost units.
+    CHECK_EQ(csv::formatMoney(19 * 0.1), std::string("1.9"));
+    CHECK_EQ(csv::formatMoney(900.0 - 53.19), std::string("846.81"));
+    CHECK_EQ(csv::formatMoney(1318.086), std::string("1318.09"));
+    CHECK_EQ(csv::formatMoney(123456.78), std::string("123456.78"));
+    CHECK_EQ(csv::formatMoney(540.0), std::string("540"));
+    CHECK_EQ(csv::formatMoney(std::nan("")), std::string("0"));
+    for (const double v : {0.1, 1.0 / 3.0, 2.0 / 3.0 * 1e6, 9876543.21, 1e-9, 4.35, 1e15 + 0.5})
+    {
+        double back = 0.0;
+        CHECK(csv::parseDouble(csv::formatNumber(v), back) && back == v);
+    }
+}
+
+/* ============================================================
+ *  Validation rules
+ * ============================================================ */
+void testValidationRules()
+{
+    std::string why;
+    // Usernames.
+    CHECK(validation::isValidUsername("ali", why));
+    CHECK(validation::isValidUsername("x", why));
+    CHECK(validation::isValidUsername("reza.k_99-b", why));
+    CHECK(validation::isValidUsername("\xD8\xB9\xD9\x84\xDB\x8C", why)); // Persian "Ali"
+    CHECK(!validation::isValidUsername("", why));
+    CHECK(!validation::isValidUsername(std::string(33, 'a'), why));
+    CHECK(!validation::isValidUsername("eve,salt,hash,Manager", why)); // the injection
+    CHECK(!validation::isValidUsername("john doe", why));
+    CHECK(!validation::isValidUsername("-rf", why));
+    CHECK(!validation::isValidUsername("=cmd", why));
+    CHECK(!validation::isValidUsername("@home", why));
+    CHECK(!validation::isValidUsername("quote\"d", why));
+    CHECK(!validation::isValidUsername("esc\x1b[2J", why)); // terminal escape injection
+    CHECK(!validation::isValidUsername("bad\xC3", why));    // truncated UTF-8
+    CHECK(!why.empty());
+
+    // Passwords: NIST minimum of 8, a sane maximum, no line breaks.
+    CHECK(validation::isValidPassword("12345678", why));
+    CHECK(validation::isValidPassword("correct horse battery staple", why));
+    CHECK(!validation::isValidPassword("1234567", why));
+    CHECK(!validation::isValidPassword(std::string(129, 'p'), why));
+    CHECK(!validation::isValidPassword("line\nbreak!", why));
+
+    // Car names and brands.
+    CHECK(validation::isValidLabel("Peugeot 206, Turbo", "Car name", why)); // commas are fine
+    CHECK(validation::isValidLabel("P\\206 \"GT\"", "Car name", why));
+    CHECK(!validation::isValidLabel("", "Car name", why));
+    CHECK(!validation::isValidLabel(" Pride", "Car name", why));
+    CHECK(!validation::isValidLabel("Pride ", "Car name", why));
+    CHECK(!validation::isValidLabel("Multi\nLine", "Car name", why));
+    CHECK(!validation::isValidLabel(std::string(41, 'c'), "Brand", why));
+    CHECK(why.find("Brand") != std::string::npos);
+
+    // Money.
+    CHECK(validation::isValidDailyRate(45.0, why));
+    CHECK(!validation::isValidDailyRate(0.0, why));
+    CHECK(!validation::isValidDailyRate(-5.0, why));
+    CHECK(!validation::isValidDailyRate(std::nan(""), why));
+    CHECK(!validation::isValidDailyRate(1e9, why));
+    CHECK(validation::isValidCost(0.0, why));
+    CHECK(!validation::isValidCost(-0.01, why));
+    CHECK(!validation::isValidCost(std::nan(""), why)); // used to slip past `cost < 0`
+    CHECK(!validation::isValidCost(1e12, why));
+    CHECK(validation::isValidNote("brake pads, front", why));
+    CHECK(!validation::isValidNote(std::string(201, 'n'), why));
+
+    // UTF-8 well-formedness.
+    CHECK(validation::isWellFormedUtf8("plain"));
+    CHECK(validation::isWellFormedUtf8("\xF0\x9F\x9A\x97"));  // U+1F697 (car emoji)
+    CHECK(!validation::isWellFormedUtf8("\xC0\xAF"));         // overlong '/'
+    CHECK(!validation::isWellFormedUtf8("\xED\xA0\x80"));     // surrogate half
+    CHECK(!validation::isWellFormedUtf8("\xF4\x90\x80\x80")); // > U+10FFFF
+    CHECK(!validation::isWellFormedUtf8("\x80"));
+}
+
+/* ============================================================
+ *  Atomic file replacement
+ * ============================================================ */
+void testAtomicFileWrites()
+{
+    const std::string dir = scratchDir("crs_atomic");
+    removeTree(dir);
+    std::string error;
+    const std::string path = dir + "/nested/state.csv";
+    CHECK(writeFileAtomically(path, "v1\n", error)); // parents created on demand
+    CHECK_EQ(readText(path), std::string("v1\n"));
+    CHECK(writeFileAtomically(path, "v2\nmore\n", error));
+    CHECK_EQ(readText(path), std::string("v2\nmore\n"));
+    CHECK(!fs::exists(path + ".tmp")); // no temp file left behind
+
+    // A target that cannot be replaced (a directory sits there): the
+    // write fails loudly instead of reporting success.
+    fs::create_directories(dir + "/blocked.csv/inner");
+    error.clear();
+    CHECK(!writeFileAtomically(dir + "/blocked.csv", "data", error));
+    CHECK(!error.empty());
+    CHECK(fs::is_directory(dir + "/blocked.csv/inner")); // untouched
+    removeTree(dir);
+}
+
+/* ============================================================
+ *  Persistence hardening (each block replays a confirmed finding)
+ * ============================================================ */
+void testPersistenceHardening()
+{
+    const std::string base = scratchDir("crs_persist_hardening");
+    removeTree(base);
+    std::string err;
+
+    // ---- Finding: CSV injection -> privilege escalation ------------------
+    {
+        const std::string salt = "00112233445566778899aabbccddeeff";
+        const std::string evil =
+            "mallory," + salt + "," + User::deriveHash(salt, "owned!!!") + ",Manager,0,0,0,0,0,0,";
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(!m.registerCustomer(evil, "whatever1", err)); // refused at the door
+        CHECK(err.find("Username") != std::string::npos);
+        CHECK(!m.userExists(evil));
+
+        // Defense in depth: even a legacy account whose name holds commas
+        // (allowed by v3.14) round-trips as ONE field, never as columns.
+        const std::string dir = base + "/injection";
+        CHECK(m.saveData(dir));
+        std::string users = readText(dir + "/users.csv");
+        users += "\"legacy,name\"," + salt + "," + User::deriveHash(salt, "pw-legacy") +
+                 ",Customer,0,0,12.5,0,0,0,\n";
+        writeText(dir + "/users.csv", users);
+        RentalManager reloaded;
+        CHECK(reloaded.loadData(dir));
+        CHECK(reloaded.lastLoadReport().clean());
+        CHECK(reloaded.userExists("legacy,name"));
+        CHECK(reloaded.saveData(dir));
+        RentalManager again;
+        CHECK(again.loadData(dir));
+        CHECK(again.userExists("legacy,name"));
+        CHECK(!again.userExists("legacy"));
+        CHECK(again.login("legacy,name", "pw-legacy"));
+        CHECK_EQ(again.currentUserRole(), std::string("Customer"));
+        CHECK(approx(again.currentCustomerBalance(), 12.5));
+    }
+
+    // ---- Finding: a comma in a car name crashed the next start -----------
+    {
+        const std::string dir = base + "/comma";
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.addCar(new Car("Peugeot 206, Turbo", "Peugeot", 50.0), err));
+        CHECK(m.saveData(dir));
+        RentalManager reloaded;
+        CHECK(reloaded.loadData(dir)); // used to throw std::invalid_argument
+        CHECK(reloaded.lastLoadReport().clean());
+        Car *turbo = reloaded.searchCar("Peugeot 206, Turbo");
+        CHECK(turbo != nullptr && approx(turbo->pricePerDay(), 50.0));
+        CHECK_EQ(reloaded.fleetSize(), std::size_t(9));
+    }
+
+    // ---- Finding: maintenance history vanished on restart ----------------
+    {
+        const std::string dir = base + "/maintenance";
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.recordMaintenance("Pride 131", "2026-11-01", "brake pads, front", 80.0, err));
+        CHECK(m.finishMaintenance("Pride 131"));
+        CHECK(m.recordMaintenance("Pride 131", "2026-11-20", "oil \"5W-30\"", 20.5, err));
+        CHECK(m.saveData(dir));
+        RentalManager reloaded;
+        CHECK(reloaded.loadData(dir));
+        const Car *pride = reloaded.searchCar("Pride 131");
+        CHECK(pride != nullptr);
+        if (pride)
+        {
+            CHECK_EQ(pride->maintenanceLog().size(), std::size_t(2));
+            CHECK(approx(pride->maintenanceCost(), 100.5)); // not double-counted
+            if (pride->maintenanceLog().size() == 2)
+            {
+                CHECK_EQ(pride->maintenanceLog()[0].description, std::string("brake pads, front"));
+                CHECK_EQ(pride->maintenanceLog()[1].description, std::string("oil \"5W-30\""));
+                CHECK(approx(pride->maintenanceLog()[1].cost, 20.5));
+            }
+            CHECK(pride->status() == CarStatus::Maintenance);
+        }
+    }
+
+    // ---- Finding: money lost cents on every save (6 significant digits) --
+    {
+        const std::string dir = base + "/precision";
+        RentalManager m;
+        m.seedDemoData();
+        Car *benz = m.searchCar("Benz C200");
+        benz->addIncome(123456.78);
+        m.searchCar("Quick R")->addIncome(1318.086);
+        CHECK(m.saveData(dir));
+        RentalManager reloaded;
+        CHECK(reloaded.loadData(dir));
+        CHECK(reloaded.searchCar("Benz C200")->totalIncome() == 123456.78); // was 123457
+        CHECK(reloaded.searchCar("Quick R")->totalIncome() == 1318.086);
+    }
+
+    // ---- Finding: a booking row naming a Manager -> type confusion -------
+    {
+        const std::string dir = base + "/confusion";
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.saveData(dir));
+        writeText(dir + "/reservations.csv",
+                  "id,carName,customer,requestTime,startDate,endDate,seriesId\n"
+                  "1,Quick R,admin,1,2026-12-01,2026-12-03,0\n"
+                  "2,Quick R,ali,2,2026-12-10,2026-12-12,0\n");
+        RentalManager reloaded;
+        CHECK(reloaded.loadData(dir));
+        CHECK_EQ(reloaded.searchCar("Quick R")->reservationCount(), std::size_t(1));
+        CHECK_EQ(reloaded.lastLoadReport().rowsSkipped, std::size_t(1));
+        CHECK(reportMentions(reloaded.lastLoadReport(), "is not a customer"));
+        CHECK(!reloaded.lastLoadReport().preservedCopy.empty());
+        CHECK(fs::exists(reloaded.lastLoadReport().preservedCopy + "/reservations.csv"));
+        // The surviving booking is fully usable (ASan watches this path).
+        CHECK(reloaded.deliverCar("Quick R", err));
+        CHECK(reloaded.returnCar(
+            "Quick R", reloaded.searchCar("Quick R")->currentReservation()->endDate(), err));
+    }
+
+    // ---- Finding: status 9 in cars.csv -> out-of-bounds analytics write --
+    {
+        const std::string dir = base + "/status";
+        writeText(dir + "/users.csv", "username,salt,hash,role,blocked,failedLogins,balance\n");
+        writeText(dir + "/cars.csv", "name,brand,pricePerDay,status,income,maintenanceCost\n"
+                                     "Ghost,X,10,9,0,0\n"
+                                     "Minus,X,10,-1,0,0\n");
+        RentalManager m;
+        CHECK(m.loadData(dir));
+        CHECK_EQ(m.fleetSize(), std::size_t(2));
+        CHECK(m.searchCar("Ghost")->status() == CarStatus::Available);
+        CHECK(m.searchCar("Minus")->status() == CarStatus::Available);
+        CHECK_EQ(m.lastLoadReport().fieldsRepaired, std::size_t(2));
+        const AnalyticsReport report = buildAnalytics(m, Date::todaySerial());
+        CHECK_EQ(report.fleetByStatus[0].count, 2);
+        CHECK(rest::routeGet(m, "/reports/dashboard.png", "").status == 200);
+    }
+
+    // ---- Finding: corrupt numbers threw out of loadData (no try/catch) ---
+    {
+        const std::string dir = base + "/corrupt";
+        const std::string salt = "abcd";
+        const std::string hash = User::deriveHash(salt, "pass-corrupt");
+        writeText(dir + "/users.csv",
+                  "username,salt,hash,role,blocked,failedLogins,balance,loyaltyPoints,"
+                  "lifetimePoints,completedRentals,licenseExpiry\n"
+                  "neda," +
+                      salt + "," + hash +
+                      ",Customer,0,x,not-money,1e999,-4,7,2027-13-40\n"
+                      "neda," +
+                      salt + "," + hash +
+                      ",Customer,0,0,0,0,0,0,\n" // duplicate
+                      "root," +
+                      salt + "," + hash +
+                      ",Superuser,0,0,0\n" // unknown role
+                      "short,row\n");
+        writeText(dir + "/cars.csv",
+                  "name,brand,pricePerDay,status,income,maintenanceCost\n"
+                  "Pride 131,Saipa,abc,0,0,0\n"   // unpriceable -> skipped
+                  "Quick R,Saipa,35,0,oops,nan\n" // repaired counters
+                  "Quick R,Saipa,35,0,0,0\n");    // duplicate -> skipped, no leak
+        writeText(dir + "/reservations.csv",
+                  "id,carName,customer,requestTime,startDate,endDate,seriesId\n"
+                  "1,Quick R,neda,1,2026-12-01,2026-12-05,0\n"
+                  "2,Quick R,neda,2,2026-12-04,2026-12-06,0\n"    // overlaps #1
+                  "1,Quick R,neda,3,2026-12-20,2026-12-21,0\n"    // duplicate id
+                  "4,Quick R,neda,4,99999999999,2026-12-30,0\n"   // overflowing serial
+                  "5,Quick R,neda,zz,2027-01-02,2027-01-03,x\n"); // repaired
+        RentalManager m;
+        bool threw = false;
+        try
+        {
+            CHECK(m.loadData(dir));
+        }
+        catch (...)
+        {
+            threw = true;
+        }
+        CHECK(!threw);
+        const LoadReport &report = m.lastLoadReport();
+        CHECK(!report.clean());
+        CHECK(reportMentions(report, "duplicate username 'neda'"));
+        CHECK(reportMentions(report, "unknown role 'Superuser'"));
+        CHECK(reportMentions(report, "bad pricePerDay 'abc'"));
+        CHECK(reportMentions(report, "duplicate car 'Quick R'"));
+        CHECK(reportMentions(report, "overlaps another booking"));
+        CHECK(reportMentions(report, "duplicate id"));
+        CHECK(reportMentions(report, "bad date range"));
+        CHECK(m.userExists("neda") && !m.userExists("root") && !m.userExists("short"));
+        CHECK_EQ(m.fleetSize(), std::size_t(1)); // one Quick R, listed once
+        CHECK_EQ(m.searchCar("Quick R")->reservationCount(), std::size_t(2)); // #1 and #5
+        CHECK(m.login("neda", "pass-corrupt"));
+        CHECK(approx(m.currentCustomerBalance(), 0.0));
+        CHECK_EQ(m.myLoyalty().points, 0);
+        CHECK_EQ(m.myLoyalty().completedRentals, 7);
+        CHECK(!report.preservedCopy.empty());
+        CHECK(readText(report.preservedCopy + "/cars.csv").find("Pride 131") != std::string::npos);
+    }
+
+    // ---- CRLF data files (hand-edited on Windows) load cleanly ----------
+    {
+        const std::string dir = base + "/crlf";
+        const std::string salt = "ef01";
+        writeText(dir + "/users.csv",
+                  "username,salt,hash,role,blocked,failedLogins,balance,loyaltyPoints,"
+                  "lifetimePoints,completedRentals,licenseExpiry\r\n"
+                  "sam," +
+                      salt + "," + User::deriveHash(salt, "crlf-pass") +
+                      ",Customer,0,0,5,0,0,0,2031-05-06\r\n");
+        RentalManager m;
+        CHECK(m.loadData(dir));
+        CHECK(m.lastLoadReport().clean());
+        CHECK(m.login("sam", "crlf-pass"));
+        int expiry = 0;
+        CHECK(Date::parseISO("2031-05-06", expiry));
+        // The trailing '\r' used to make the license column unparseable.
+        CHECK_EQ(m.customersWithExpiringLicenses(expiry, 0).size(), std::size_t(1));
+    }
+
+    // ---- Audit trail: a second load replaces instead of appending --------
+    {
+        const std::string dir = base + "/audit";
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.saveData(dir));
+        RentalManager reloaded;
+        CHECK(reloaded.loadData(dir));
+        const std::size_t once = reloaded.auditLog().size();
+        CHECK(reloaded.loadData(dir));
+        CHECK_EQ(reloaded.auditLog().size(), once);
+    }
+
+    // ---- Backups include the new maintenance file -----------------------
+    {
+        const std::string dir = base + "/backup";
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.recordMaintenance("Dena Plus", "2026-10-10", "tyres", 300.0, err));
+        CHECK(m.saveData(dir));
+        CHECK(m.backupDataFiles(dir, dir + "/backups/manual", err));
+        CHECK(fs::exists(dir + "/backups/manual/maintenance.csv"));
+        CHECK(fs::exists(dir + "/backups/manual/users.csv"));
+    }
+
+    // ---- Saving reports failures instead of claiming success ------------
+    {
+        const std::string dir = base + "/readonly";
+        fs::create_directories(dir + "/cars.csv/blocker"); // a directory where a file goes
+        RentalManager m;
+        m.seedDemoData();
+        std::string saveError;
+        CHECK(!m.saveData(dir, saveError));
+        CHECK(saveError.find("cars.csv") != std::string::npos);
+    }
+
+    // ---- Report exports neutralise spreadsheet formulas -----------------
+    {
+        const std::string dir = base + "/reports";
+        RentalManager m;
+        m.seedDemoData();
+        CHECK(m.addCar(new Car("=HYPERLINK(\"http://x\")", "Evil, Inc", 10.0), err));
+        CHECK(m.exportFleetReport(dir + "/fleet.csv"));
+        const auto rows = parseAll(readText(dir + "/fleet.csv"));
+        bool found = false;
+        for (const auto &row : rows)
+            if (row.size() >= 2 && row[0] == "'=HYPERLINK(\"http://x\")")
+                found = row[1] == "Evil, Inc";
+        CHECK(found);
+    }
+
+    // ---- Date bounds: oversized legacy serials are refused --------------
+    {
+        int serial = 0;
+        CHECK(!Date::parseFlexible("99999999999", serial));
+        CHECK(!Date::parseFlexible("2932897", serial));
+        CHECK(Date::parseFlexible("2932896", serial) && serial == Date::MAX_SERIAL);
+        CHECK_EQ(Date::toISO(Date::MAX_SERIAL), std::string("9999-12-31"));
+        CHECK(Date::isCalendarDate("1404-08-12"));
+        CHECK(!Date::isCalendarDate("2026-02-30"));
+        CHECK(!Date::isCalendarDate("2026-1-5"));
+    }
+
+    removeTree(base);
+}
+
+} // namespace
+
+void runHardeningSuites()
+{
+    runSuite("v3.15 CSV codec", testCsvCodec);
+    runSuite("v3.15 validation rules", testValidationRules);
+    runSuite("v3.15 atomic file writes", testAtomicFileWrites);
+    runSuite("v3.15 persistence hardening", testPersistenceHardening);
+}

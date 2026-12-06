@@ -15,7 +15,9 @@ CXX      ?= g++
 CXXFLAGS ?= -std=c++17 -Wall -Wextra -O2
 # Every module except the console entry point — one list, shared by the
 # app, the tests, the sanitizer build and the WebAssembly targets.
-CORE_SRC  = manager_system/SHA256.cpp manager_system/User.cpp \
+CORE_SRC  = manager_system/AtomicFile.cpp manager_system/Csv.cpp \
+            manager_system/Validation.cpp \
+            manager_system/SHA256.cpp manager_system/User.cpp \
             manager_system/Car.cpp manager_system/Reservation.cpp \
             manager_system/Date.cpp manager_system/I18n.cpp \
             manager_system/Png.cpp manager_system/Pdf.cpp manager_system/RestServer.cpp \
@@ -24,7 +26,7 @@ CORE_SRC  = manager_system/SHA256.cpp manager_system/User.cpp \
             manager_system/AuditLog.cpp manager_system/WaitlistEntry.cpp \
             manager_system/RentalHistory.cpp manager_system/MonthlyReport.cpp
 SRC       = mainApp.cpp $(CORE_SRC)
-TEST_SRC  = tests/test_main.cpp $(CORE_SRC)
+TEST_SRC  = tests/test_main.cpp tests/test_hardening.cpp $(CORE_SRC)
 BENCH_SRC = benchmarks/bench_containers.cpp
 
 all: car_rental unit_tests
@@ -56,7 +58,8 @@ asan:
 format:
 	@command -v clang-format >/dev/null 2>&1 || \
             { echo "clang-format is not installed"; exit 1; }
-	clang-format -i mainApp.cpp manager_system/*.cpp tests/*.cpp basic_structures/*.h
+	clang-format -i mainApp.cpp manager_system/*.cpp manager_system/*.h tests/*.cpp tests/*.h \
+	    basic_structures/*.h
 
 # Run the REAL binary in the browser (v3.3.0): Emscripten compiles the
 # same sources to WebAssembly and lands the artifacts in docs-site/demo/,

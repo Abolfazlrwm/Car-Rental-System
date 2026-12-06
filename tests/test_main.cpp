@@ -59,62 +59,9 @@
 #include "../manager_system/RestServer.h"
 #include "../manager_system/SHA256.h"
 #include "../manager_system/User.h"
+#include "TestFramework.h"
 
-/* ============================================================
- *  Mini test framework
- * ============================================================ */
-
-static int g_checks = 0;
-static int g_failures = 0;
-static const char *g_currentSuite = "?";
-
-#define CHECK(cond)                                                                                \
-    do                                                                                             \
-    {                                                                                              \
-        ++g_checks;                                                                                \
-        if (!(cond))                                                                               \
-        {                                                                                          \
-            ++g_failures;                                                                          \
-            std::cout << "  [FAIL] " << g_currentSuite << " line " << __LINE__                     \
-                      << ": CHECK(" #cond ")\n";                                                   \
-        }                                                                                          \
-    } while (0)
-
-#define CHECK_EQ(a, b)                                                                             \
-    do                                                                                             \
-    {                                                                                              \
-        ++g_checks;                                                                                \
-        auto _va = (a);                                                                            \
-        auto _vb = (b);                                                                            \
-        if (!(_va == _vb))                                                                         \
-        {                                                                                          \
-            ++g_failures;                                                                          \
-            std::cout << "  [FAIL] " << g_currentSuite << " line " << __LINE__ << ": " << _va      \
-                      << " != " << _vb << "\n";                                                    \
-        }                                                                                          \
-    } while (0)
-
-static void runSuite(const char *name, const std::function<void()> &fn)
-{
-    int before = g_failures;
-    g_currentSuite = name;
-    fn();
-    std::cout << (g_failures == before ? "  [ ok ] " : "  [FAIL] ") << name << "\n";
-}
-
-static bool approx(double a, double b, double eps = 1e-6)
-{
-    return std::fabs(a - b) < eps;
-}
-
-/// Delete a scratch directory tree. Portable replacement for the
-/// former `system("rm -rf ...")` calls, which silently did nothing on
-/// Windows (no rm in cmd.exe) and left stale fixtures behind.
-static void removeTree(const std::string &dir)
-{
-    std::error_code ignored;
-    std::filesystem::remove_all(dir, ignored);
-}
+/* The CHECK / CHECK_EQ framework lives in tests/TestFramework.h. */
 
 /* ============================================================
  *  SHA-256 (official NIST test vectors)
@@ -481,8 +428,8 @@ static void testDates()
         RentalManager m;
         m.seedDemoData();
         std::string err;
-        CHECK(m.registerCustomer("legacy", "pass123"));
-        CHECK(m.login("legacy", "pass123"));
+        CHECK(m.registerCustomer("legacy", "pass1234"));
+        CHECK(m.login("legacy", "pass1234"));
         CHECK(m.makeReservation("Dena Plus", 4, 8, err));
         m.logout();
         CHECK(m.saveData(dir)); // writes ISO dates
@@ -553,11 +500,14 @@ static void testRentalManagerAccounts()
     CHECK(!m.login("ghost", "whatever"));
     CHECK(!m.isLoggedIn());
 
-    CHECK(m.registerCustomer("ali", "1234"));
-    CHECK(!m.registerCustomer("ali", "5678")); // duplicate username
-    CHECK(!m.registerCustomer("bob", "abc"));  // password too short
+    CHECK(m.registerCustomer("ali", "secret12"));
+    CHECK(!m.registerCustomer("ali", "secret34")); // duplicate username
+    CHECK(!m.registerCustomer("bob", "abc"));      // password too short
+    // (v3.15.0) The policy minimum is 8 characters (NIST SP 800-63B).
+    CHECK(!m.registerCustomer("bob", "1234567"));
+    CHECK(m.registerCustomer("bob", "12345678"));
 
-    CHECK(m.login("ali", "1234"));
+    CHECK(m.login("ali", "secret12"));
     CHECK(m.currentUserRole() == "Customer");
     m.logout();
     CHECK(!m.isLoggedIn());
@@ -570,8 +520,8 @@ static void testRentalManagerAccounts()
 
     // Only a manager can create staff/manager accounts.
     CHECK(!m.registerStaffAccount("x", "pass1234", "Customer"));
-    m.login("ali", "1234"); // not a manager, but registerStaffAccount
-                            // is a direct API call in tests
+    m.login("ali", "secret12"); // not a manager, but registerStaffAccount
+                                // is a direct API call in tests
 
     // 3 wrong passwords -> automatic block (brute-force guard).
     RentalManager m2;
@@ -777,8 +727,8 @@ static void testRentalManagerPersistence()
         RentalManager m;
         m.seedDemoData();
         std::string err;
-        m.registerCustomer("reza", "pass123");
-        CHECK(m.login("reza", "pass123"));
+        m.registerCustomer("reza", "pass1234");
+        CHECK(m.login("reza", "pass1234"));
         CHECK(m.makeReservation("Benz C200", 3, 5, err));
         m.logout();
         m.login("sara", "staff123");
@@ -792,7 +742,7 @@ static void testRentalManagerPersistence()
         CHECK(m.loadData(dir));
 
         // Users survive with credentials intact.
-        CHECK(m.login("reza", "pass123"));
+        CHECK(m.login("reza", "pass1234"));
         m.logout();
         CHECK(!m.login("reza", "nope"));
 
@@ -803,7 +753,7 @@ static void testRentalManagerPersistence()
         CHECK(benz != nullptr);
         CHECK(approx(benz->totalIncome(), 1063.8));
 
-        m.login("reza", "pass123");
+        m.login("reza", "pass1234");
         CHECK(approx(m.currentCustomerBalance(), 1063.8));
         m.logout();
 
@@ -1414,10 +1364,13 @@ static void testJsonExport()
     {
         RentalManager m;
         m.seedDemoData();
-        // A car name that breaks naive JSON writers: quote, backslash
-        // and a raw newline — none of which CSV could ever carry.
+        // Car names that break naive JSON writers: quote, backslash and
+        // comma. (v3.15.0) Control characters never enter a name at all —
+        // a raw newline would break every console table downstream; the
+        // \n escape itself stays pinned by the JSON-escaping suite.
         CHECK(m.addCar(new Car("P\\206 \"GT\"", "Peugeot", 90.0)));
-        CHECK(m.addCar(new Car("Multi\nLine \"car\"", "Debug", 10.0)));
+        CHECK(!m.addCar(new Car("Multi\nLine \"car\"", "Debug", 10.0)));
+        CHECK(m.addCar(new Car("Comma, \"quoted\" car", "Debug", 10.0)));
         std::string err;
         CHECK(m.login("admin", "manager123"));
         CHECK(m.recordMaintenance("Tucson 2023", "2026-11-01", "oil change + filters", 45.5, err));
@@ -1458,7 +1411,7 @@ static void testJsonExport()
         const json_check::JsonValue *fleet = json_check::member(root, "fleet");
         CHECK(fleet != nullptr && fleet->items.size() == 10);
         CHECK(json_check::fleetCarNamed(root, "P\\206 \"GT\"") != nullptr);
-        CHECK(json_check::fleetCarNamed(root, "Multi\nLine \"car\"") != nullptr);
+        CHECK(json_check::fleetCarNamed(root, "Comma, \"quoted\" car") != nullptr);
 
         // The maintenance log travelled intact.
         const json_check::JsonValue *tucson = json_check::fleetCarNamed(root, "Tucson 2023");
@@ -2468,8 +2421,8 @@ static void testRentalManagerLoyalty()
     m.logout();
 
     // Staff sessions have no standing and cannot redeem.
-    CHECK(m.registerStaffAccount("st", "st1234", "Staff"));
-    m.login("st", "st1234");
+    CHECK(m.registerStaffAccount("st", "st123456", "Staff"));
+    m.login("st", "st123456");
     CHECK(m.myLoyalty().points == 0);
     CHECK(m.myLoyalty().completedRentals == 0);
     CHECK(m.redeemPoints(50, err) == -1.0);
@@ -4270,6 +4223,9 @@ int main()
     runSuite("Rest: router & serialisation", testRest);
 
     test_compliance_and_service();
+
+    // (v3.15.0) Regression suites for the engineering audit findings.
+    runHardeningSuites();
 
     std::cout << "\n" << g_checks << " checks, " << g_failures << " failure(s)\n";
     if (g_failures == 0)

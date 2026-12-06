@@ -1,73 +1,72 @@
 #include "RentalHistory.h"
 
-#include <filesystem>
 #include <fstream>
 #include <sstream>
+
+#include "AtomicFile.h"
+#include "Csv.h"
+#include "Date.h"
 
 /* ============================================================
  *  CSV round-trip (data/rental_history.csv, v3.0.0)
  * ============================================================ */
 
-bool RentalHistory::saveCSV(const std::string &path) const
+std::string RentalHistory::toCSV() const
 {
-    const std::filesystem::path parent = std::filesystem::path(path).parent_path();
-    if (!parent.empty())
-        std::filesystem::create_directories(parent);
-
-    std::ofstream file(path);
-    if (!file)
-        return false;
-
-    file << "carName,customer,startDate,endDate,returnDate,"
-            "base,discount,penalty,total\n";
+    std::ostringstream out;
+    out << "carName,customer,startDate,endDate,returnDate,"
+           "base,discount,penalty,total\n";
     for (const RentalRecord &r : records_)
     {
-        file << r.carName << ',' << r.customer << ',' << r.startISO << ',' << r.endISO << ','
-             << r.returnISO << ',' << r.base << ',' << r.discount << ',' << r.penalty << ','
-             << r.total << '\n';
+        out << csv::joinEscaped({csv::escape(r.carName), csv::escape(r.customer),
+                                 csv::escape(r.startISO), csv::escape(r.endISO),
+                                 csv::escape(r.returnISO), csv::formatNumber(r.base),
+                                 csv::formatNumber(r.discount), csv::formatNumber(r.penalty),
+                                 csv::formatNumber(r.total)})
+            << '\n';
     }
-    return true;
+    return out.str();
 }
 
-bool RentalHistory::loadCSV(const std::string &path)
+bool RentalHistory::saveCSV(const std::string &path) const
+{
+    std::string error;
+    return writeFileAtomically(path, toCSV(), error);
+}
+
+bool RentalHistory::loadCSV(const std::string &path, std::size_t *skippedOut)
 {
     records_.clear();
+    std::size_t skipped = 0;
 
-    std::ifstream file(path);
+    std::ifstream file(path, std::ios::binary);
     if (!file)
-        return true; // fresh install: an empty ledger is a valid state
-
-    std::string line;
-    std::getline(file, line); // header
-    while (std::getline(file, line))
     {
-        if (line.empty())
-            continue;
-        std::stringstream ss(line);
-        std::string carName, customer, startISO, endISO, returnISO;
-        std::string baseStr, discountStr, penaltyStr, totalStr;
-        std::getline(ss, carName, ',');
-        std::getline(ss, customer, ',');
-        std::getline(ss, startISO, ',');
-        std::getline(ss, endISO, ',');
-        std::getline(ss, returnISO, ',');
-        std::getline(ss, baseStr, ',');
-        std::getline(ss, discountStr, ',');
-        std::getline(ss, penaltyStr, ',');
-        std::getline(ss, totalStr, ',');
+        if (skippedOut)
+            *skippedOut = 0;
+        return true; // fresh install: an empty ledger is a valid state
+    }
 
+    csv::Reader reader(file);
+    std::vector<std::string> f;
+    reader.next(f); // header
+    while (reader.next(f))
+    {
+        if (csv::isBlankRecord(f))
+            continue;
         // A corrupt row is dropped, not fatal — same rule as every
         // other loader in this project.
-        try
+        double base = 0.0, discount = 0.0, penalty = 0.0, total = 0.0;
+        if (f.size() < 9 || f[0].empty() || !Date::isISODate(f[4]) ||
+            !csv::parseDouble(f[5], base) || !csv::parseDouble(f[6], discount) ||
+            !csv::parseDouble(f[7], penalty) || !csv::parseDouble(f[8], total))
         {
-            RentalRecord record(carName, customer, startISO, endISO, returnISO, std::stod(baseStr),
-                                std::stod(discountStr), std::stod(penaltyStr), std::stod(totalStr));
-            records_.push_back(record);
-        }
-        catch (...)
-        {
+            ++skipped;
             continue;
         }
+        records_.emplace_back(f[0], f[1], f[2], f[3], f[4], base, discount, penalty, total);
     }
+    if (skippedOut)
+        *skippedOut = skipped;
     return true;
 }

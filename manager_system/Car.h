@@ -194,6 +194,16 @@ class Car
     void addMaintenanceLog(const std::string &date, const std::string &description, double cost);
     const std::vector<MaintenanceRecord> &maintenanceLog() const { return maintenanceLog_; }
 
+    /// Re-attach a saved maintenance record (data/maintenance.csv,
+    /// v3.15.0) WITHOUT touching the cost ledger: the cumulative
+    /// maintenanceCost is restored from cars.csv, so replaying the
+    /// records through addMaintenanceLog() would count them twice.
+    void restoreMaintenanceRecord(const std::string &date, const std::string &description,
+                                  double cost)
+    {
+        maintenanceLog_.emplace_back(date, description, cost);
+    }
+
   private:
     std::string name_;
     std::string brand_;

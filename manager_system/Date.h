@@ -34,6 +34,11 @@ class Date
     /// Earliest bookable day: 1970-01-01 (serial day 0).
     static const int MIN_SERIAL;
 
+    /// Latest representable day: 9999-12-31 (serial 2932896). Every
+    /// serial in [MIN_SERIAL, MAX_SERIAL] prints as a 10-character
+    /// ISO date and parses back. (v3.15.0)
+    static const int MAX_SERIAL;
+
     /// Parse a strict "YYYY-MM-DD" string into a serial day
     /// (days since 1970-01-01). False on any shape or calendar
     /// deviation, or dates before MIN_SERIAL.
@@ -51,9 +56,16 @@ class Date
     /// True when the text is a well-formed ISO date.
     static bool isISODate(const std::string &text);
 
+    /// Shape check without the booking floor: "YYYY-MM-DD" naming a
+    /// real day in years 0001..9999. Used for free-standing record
+    /// dates (maintenance logs) that may lie before 1970. (v3.15.0)
+    static bool isCalendarDate(const std::string &text);
+
     /// Load-time tolerance: accept a strict ISO date OR a bare
     /// day number, so CSV files written by pre-2.3.0 builds
-    /// (which stored day numbers) still load.
+    /// (which stored day numbers) still load. A day number must lie
+    /// in [MIN_SERIAL, MAX_SERIAL] — before v3.15.0 an oversized value
+    /// was narrowed into a garbage serial (year 3330586).
     static bool parseFlexible(const std::string &text, int &serialOut);
 
     /// `months` calendar months after `serial` (months >= 0), keeping
