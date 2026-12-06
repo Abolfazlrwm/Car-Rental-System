@@ -63,6 +63,19 @@ jobs:
             echo "unknown option must fail"; exit 1
           fi
 
+      # v3.15.0: a closed stdin must end every session. Before the fix
+      # EOF answered the LAST menu option forever: the manager menu
+      # wrote a new backup directory every second until killed.
+      - name: EOF ends every session cleanly
+        run: |
+          mkdir -p /tmp/eof && cd /tmp/eof
+          for creds in "admin manager123" "sara staff123" "ali customer123"; do
+            set -- $creds
+            printf '2\n%s\n%s\n' "$1" "$2" \
+              | timeout 30 "$GITHUB_WORKSPACE/build/car_rental" --no-color > /dev/null
+          done
+          test ! -d data/backups
+
       # v3.4.0: the guided demo plays a whole shift unattended — this
       # also locks the demo script to the menus (any drift fails here).
       - name: Guided demo (--demo) plays a full shift

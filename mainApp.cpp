@@ -126,6 +126,13 @@ struct DemoStep
 };
 
 static bool g_demoOn = false; /// --demo was requested
+
+/// (v3.15.0) Set once standard input is exhausted (EOF, closed pipe,
+/// hung-up terminal). Before this flag, EOF made readMenuChoice answer
+/// the LAST menu option forever: a closed stdin spun the customer menu
+/// ~75,000 times a second and made the manager menu write a new backup
+/// directory every second until the disk filled up.
+static bool g_inputClosed = false;
 static std::vector<DemoStep> g_demoScript;
 static std::size_t g_demoCursor = 0;
 
@@ -442,7 +449,8 @@ static bool readLine(const std::string &prompt, std::string &out)
     return true;
 }
 #else
-/// Read one line; returns false on EOF (input exhausted).
+/// Read one line; returns false on EOF (input exhausted) and raises
+/// g_inputClosed so the menu loop ends the session instead of spinning.
 static bool readLine(const std::string &prompt, std::string &out)
 {
     if (demoNext(prompt, out))
@@ -450,7 +458,10 @@ static bool readLine(const std::string &prompt, std::string &out)
     std::cout << prompt;
     std::cout.flush();
     if (!std::getline(std::cin, out))
+    {
+        g_inputClosed = true;
         return false; // EOF -> caller exits gracefully
+    }
     while (!out.empty() && (out.back() == '\r' || out.back() == ' '))
         out.pop_back();
     return true;
@@ -534,6 +545,11 @@ static bool readDate(const std::string &prompt, int &serialOut)
     return false;
 }
 
+/// Menu choice in [minChoice, maxChoice], re-asking on bad input.
+/// Returns kInputClosed on EOF — never a real option, so a closed
+/// input can no longer trigger whatever happens to be listed last.
+static const int kInputClosed = -1;
+
 static int readMenuChoice(const std::string &prompt, int minChoice, int maxChoice)
 {
     int choice;
@@ -544,7 +560,7 @@ static int readMenuChoice(const std::string &prompt, int minChoice, int maxChoic
         std::cout << red(L("  Choice must be between ")) << minChoice << L(" and ") << maxChoice
                   << ".\n";
     }
-    return maxChoice; // EOF -> last option (usually "exit/logout")
+    return kInputClosed;
 }
 
 /* ============================================================
@@ -693,18 +709,18 @@ static void printWaitlist(const std::vector<WaitlistEntry *> &list)
 static void registerScreen(RentalManager &system)
 {
     std::cout << bold(cyan(L("\n--- Customer Registration ---\n")));
+    std::cout << L("  Usernames: letters, digits, '.', '_' or '-' (up to 32).\n");
     std::string username, password;
     if (!readToken(L("  Username: "), username))
         return;
-    if (!readToken(L("  Password (min 4 chars): "), password))
+    if (!readToken(L("  Password (min 8 chars): "), password))
         return;
 
-    if (system.registerCustomer(username, password))
+    std::string error;
+    if (system.registerCustomer(username, password, error))
         std::cout << green(L("  Account created. You can log in now.\n"));
-    else if (system.userExists(username))
-        std::cout << red(L("  Username already taken.\n"));
     else
-        std::cout << red(L("  Password must be at least 4 characters.\n"));
+        std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
 }
 
 static void loginScreen(RentalManager &system)
@@ -1305,6 +1321,64 @@ static void staffMenu(RentalManager &system, bool &running)
 }
 
 /* ============================================================
+ *  Saving the session (v3.15.0)
+ * ============================================================
+ *  Every facade mutation writes an audit entry, so the size of the
+ *  audit trail doubles as a change journal: when it moved since the
+ *  last save, there is something to persist. The menu loop saves
+ *  after every such action (autosave), and the exit paths refuse to
+ *  discard unsaved work silently. The guided demo never writes.
+ * ============================================================ */
+static std::size_t g_savedRevision = 0; /// audit size at the last good save
+static bool g_saveFailedNotified = false;
+
+/// Persist the whole state atomically. Prints the reason on failure
+/// (once per failure streak when `quiet`), returns success.
+static bool saveSession(RentalManager &system, bool quiet)
+{
+    if (g_demoOn)
+        return true;
+    std::string error;
+    if (!system.saveData("data", error))
+    {
+        if (!quiet || !g_saveFailedNotified)
+            std::cout << red(L("  Could not save data: ") + error + "\n");
+        g_saveFailedNotified = true;
+        return false;
+    }
+#ifdef __EMSCRIPTEN__
+    webStoreSync();
+#endif
+    g_savedRevision = system.auditLog().size();
+    if (g_saveFailedNotified)
+        std::cout << green(L("  Data saved again - the earlier problem is resolved.\n"));
+    g_saveFailedNotified = false;
+    return true;
+}
+
+/// Autosave hook for the menu loop: saves only when something changed.
+static void autosave(RentalManager &system)
+{
+    if (!g_demoOn && system.auditLog().size() != g_savedRevision)
+        saveSession(system, /*quiet=*/true);
+}
+
+/// Exit confirmation: true when it is safe to quit — the state is saved,
+/// or the user explicitly accepts losing what could not be saved.
+static bool confirmExit(RentalManager &system)
+{
+    if (g_demoOn || saveSession(system, /*quiet=*/false))
+        return true;
+    std::string answer;
+    if (readLine(L("  Exit anyway and LOSE the unsaved changes? (y/N): "), answer) &&
+        (answer == "y" || answer == "Y"))
+        return true;
+    std::cout << yellow(L("  Staying in the program - free up disk space or fix the folder\n"
+                          "  permissions, then save again (manager option 14).\n"));
+    return false;
+}
+
+/* ============================================================
  *  Screens: manager
  * ============================================================ */
 
@@ -1589,10 +1663,11 @@ static void managerMenu(RentalManager &system, bool &running)
             return;
         if (!readDouble(L("  Price per day: "), price))
             return;
-        if (system.addCar(new Car(name, brand, price)))
+        std::string error;
+        if (system.addCar(new Car(name, brand, price), error))
             std::cout << green(L("  Car added to the fleet.\n"));
         else
-            std::cout << red(L("  A car with this name already exists.\n"));
+            std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
         break;
     }
     case 2:
@@ -1686,51 +1761,42 @@ static void managerMenu(RentalManager &system, bool &running)
         std::string user, pass, role;
         if (!readToken(L("  New username: "), user))
             return;
-        if (!readToken(L("  Password (min 4 chars): "), pass))
+        if (!readToken(L("  Password (min 8 chars): "), pass))
             return;
         if (!readToken(L("  Role (Staff / Manager): "), role))
             return;
-        if (system.registerStaffAccount(user, pass, role))
+        std::string error;
+        if (system.registerStaffAccount(user, pass, role, error))
             std::cout << green(std::string("  ") + L(role.c_str()) + L(" account created.\n"));
         else
-            std::cout << red(L("  Failed: check username is new, password >= 4 chars, role is "
-                               "Staff or Manager.\n"));
+            std::cout << red(std::string(L("  Failed: ")) + L(error.c_str()) + "\n");
         break;
     }
     case 14:
         if (g_demoOn)
             std::cout << yellow(L("  Guided demo: the fleet lives in memory — nothing to save.\n"));
-        else
-        {
-            const bool saved = system.saveData();
-#ifdef __EMSCRIPTEN__
-            if (saved)
-                webStoreSync();
-#endif
-            std::cout << (saved ? green(L("  Data saved to ./data\n"))
-                                : red(L("  Could not write data files.\n")));
-        }
+        else if (saveSession(system, /*quiet=*/false))
+            std::cout << green(L("  Data saved to ./data\n"));
         break;
     case 15:
-        if (!g_demoOn)
-        {
-            system.saveData();
-#ifdef __EMSCRIPTEN__
-            webStoreSync();
-#endif
-        }
+    {
+        // The session ends either way (an unattended manager session is
+        // the bigger risk); unsaved data stays in memory and is saved
+        // again by the next action or at exit.
+        const bool saved = saveSession(system, /*quiet=*/false);
         system.logout();
-        std::cout << (g_demoOn ? yellow(L("  Demo fleet kept in memory. Logged out.\n"))
-                               : yellow(L("  Data saved. Logged out.\n")));
+        if (g_demoOn)
+            std::cout << yellow(L("  Demo fleet kept in memory. Logged out.\n"));
+        else if (saved)
+            std::cout << yellow(L("  Data saved. Logged out.\n"));
+        else
+            std::cout << yellow(L("  Logged out - the data is NOT saved yet; it is retried\n"
+                                  "  on the next action and at exit.\n"));
         break;
+    }
     case 16:
-        if (!g_demoOn)
-        {
-            system.saveData();
-#ifdef __EMSCRIPTEN__
-            webStoreSync();
-#endif
-        }
+        if (!confirmExit(system))
+            break;
         std::cout << (g_demoOn ? yellow(L("  Demo fleet kept in memory. Goodbye!\n"))
                                : yellow(L("  Data saved. Goodbye!\n")));
         running = false;
@@ -1743,6 +1809,8 @@ static void managerMenu(RentalManager &system, bool &running)
         if (!readInt(L("  Year (e.g. 2026): "), year))
             return;
         const int month = readMenuChoice(L("  Month (1-12): "), 1, 12);
+        if (month == kInputClosed)
+            return;
 
         const MonthlyReport r = system.monthlyReport(year, month);
         renderMonthlyReport(r);
@@ -1771,6 +1839,8 @@ static void managerMenu(RentalManager &system, bool &running)
         if (!readInt(L("  Year (e.g. 2026): "), year))
             return;
         const int month = readMenuChoice(L("  Month (1-12): "), 1, 12);
+        if (month == kInputClosed)
+            return;
         const MonthlyReport r = system.monthlyReport(year, month);
         const std::string path = "reports/monthly_" + r.month + ".png";
         std::string error;
@@ -1827,6 +1897,8 @@ static void managerMenu(RentalManager &system, bool &running)
         if (!readInt(L("  Year (e.g. 2026): "), year))
             return;
         const int month = readMenuChoice(L("  Month (1-12): "), 1, 12);
+        if (month == kInputClosed)
+            return;
         const MonthlyReport r = system.monthlyReport(year, month);
         const std::string path = "reports/all_reports_" + r.month + ".pdf";
         std::string error;
@@ -2040,6 +2112,24 @@ int main(int argc, char *argv[])
     if (!g_demoOn)
         restoredInBrowser = webStoreRestore(system);
 #endif
+    // (v3.15.0) Loading never throws on malformed content any more, but a
+    // last line of defence keeps an unexpected failure (allocation,
+    // file system) from killing the program before the user sees why.
+    bool loaded = false;
+    if (!restoredInBrowser && !g_demoOn)
+    {
+        try
+        {
+            loaded = system.loadData();
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "car_rental: could not load ./data (" << e.what()
+                      << ") - the files are left untouched; fix or move them and restart.\n";
+            return 1;
+        }
+    }
+
     if (restoredInBrowser)
         std::cout << green(L("  Restored the previous session from browser storage.\n"));
     else if (g_demoOn)
@@ -2049,8 +2139,26 @@ int main(int argc, char *argv[])
         system.seedDemoData();
         std::cout << yellow(L("  Guided demo fleet: fresh, in-memory — ./data is untouched.\n"));
     }
-    else if (system.loadData())
+    else if (loaded)
+    {
         std::cout << green(L("  Loaded saved state from ./data\n"));
+        const LoadReport &report = system.lastLoadReport();
+        if (!report.clean())
+        {
+            std::cout << yellow(L("  Warning: some saved data was damaged - ") +
+                                std::to_string(report.rowsSkipped) + L(" row(s) skipped, ") +
+                                std::to_string(report.fieldsRepaired) +
+                                L(" value(s) reset to safe defaults:\n"));
+            for (std::size_t i = 0; i < report.messages.size() && i < 8; ++i)
+                std::cout << yellow("    " + report.messages[i] + "\n");
+            if (report.messages.size() > 8)
+                std::cout << yellow(L("    ... and ") + std::to_string(report.messages.size() - 8) +
+                                    L(" more.\n"));
+            if (!report.preservedCopy.empty())
+                std::cout << yellow(L("  The original files were preserved in ") +
+                                    report.preservedCopy + "\n");
+        }
+    }
     else
     {
         system.seedDemoData();
@@ -2077,7 +2185,12 @@ int main(int argc, char *argv[])
         return serveExit == 0 ? 0 : 1;
     }
 
-    while (running)
+    // What is on disk right now: a loaded or restored state is already
+    // saved; a freshly seeded one is written by the first autosave.
+    if (loaded || restoredInBrowser)
+        g_savedRevision = system.auditLog().size();
+
+    while (running && !g_inputClosed)
     {
         if (!system.isLoggedIn())
         {
@@ -2095,6 +2208,8 @@ int main(int argc, char *argv[])
                 loginScreen(system);
                 break;
             case 3:
+                if (!confirmExit(system))
+                    break;
                 running = false;
                 std::cout << cyan(L("  Goodbye!\n"));
                 break;
@@ -2112,13 +2227,22 @@ int main(int argc, char *argv[])
             else
                 managerMenu(system, running);
         }
+        autosave(system); // (v3.15.0) every completed action is on disk
     }
 
-    // Persist everything so the next run continues where we left off.
-    // (--demo never writes: its fleet was in-memory by design.)
-    if (!g_demoOn)
+    if (g_inputClosed)
+        std::cout << yellow(L("\n  Input closed - saving and exiting.\n"));
+
+    // Persist whatever is still unsaved so the next run continues where
+    // we left off. (--demo never writes: its fleet was in-memory by design.)
+    if (!g_demoOn && system.auditLog().size() != g_savedRevision)
     {
-        system.saveData();
+        std::string error;
+        if (!system.saveData("data", error))
+        {
+            std::cerr << "car_rental: could not save data: " << error << "\n";
+            return 1;
+        }
 #ifdef __EMSCRIPTEN__
         webStoreSync();
 #endif
