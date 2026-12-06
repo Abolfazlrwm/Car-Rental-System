@@ -16,5 +16,12 @@ FROM debian:bookworm-slim
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 COPY --from=build /src/car_rental /usr/local/bin/car_rental
+# The working directory is writable for ANY uid (sticky, like /tmp), so the
+# container can run unprivileged with `docker run --user "$(id -u):$(id -g)"`
+# - with or without a bind-mounted data folder. The default user stays root
+# only to keep existing `-v "$PWD/data:/workspace/data"` setups working.
+RUN mkdir -p /workspace && chmod 1777 /workspace
 WORKDIR /workspace
+# `--serve` handles SIGTERM (the docker stop signal) and exits cleanly.
+STOPSIGNAL SIGTERM
 ENTRYPOINT ["car_rental"]

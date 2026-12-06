@@ -20,7 +20,7 @@ platform build system.
 
 ```sh
 make                 # car_rental + unit_tests
-make test            # build + run the suite (5,674 checks)
+make test            # build + run the suite (6,253 checks)
 ./car_rental         # seeded fleet, menu loop
 ```
 
@@ -32,17 +32,51 @@ cmake --build build --config Release -j
 ctest --test-dir build --output-on-failure
 ```
 
+Every module except `mainApp.cpp` builds once into the `crs_core`
+static library that the app and the test runner link (v3.15.0). Two
+opt-in switches:
+
+```sh
+cmake -B build -DCRS_WERROR=ON     # warnings are errors (tree is clean on GCC 15)
+cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCRS_SANITIZE=ON   # ASan + UBSan
+cmake --install build --prefix ~/.local                          # installs bin/car_rental
+```
+
+## Tests
+
+`tests/TestFramework.h` holds the dependency-free `CHECK` / `CHECK_EQ`
+runner shared by every test file. `tests/test_main.cpp` carries the
+suites grown release by release; `tests/test_hardening.cpp` holds the
+v3.15.0 regression suites — each replays an audit finding that failed
+on v3.14.0 (CSV injection, corrupt-data crashes, the type confusion,
+the out-of-bounds status, RBAC gaps, REST helpers, the new features).
+New suites can live in their own file: add it to `CMakeLists.txt`'s
+`unit_tests` and to `TEST_SRC` in the `Makefile` (CI's raw sanitizer
+build compiles `tests/*.cpp`).
+
 ## Verification used on every push
 
 | Check | Command | Expectation |
 |---|---|---|
-| Unit suite | `make test` | `5674 checks, 0 failure(s)`, `ALL TESTS PASSED` |
+| Unit suite | `make test` | `6253 checks, 0 failure(s)`, `ALL TESTS PASSED` |
 | Sanitizers | `make asan` | clean run, zero reports |
+| Translations | `python3 scripts/check_i18n.py` | every UI string and menu label has a Persian entry |
 | Coverage | `make coverage` | gcovr report in `build/coverage/` |
-| Style | `clang-format --dry-run -Werror $(git ls-files '*.cpp' '*.h')` | no output |
+| Style | `clang-format --dry-run -Werror $(git ls-files '*.cpp' '*.h')` | no output (headers are checked too since v3.15.0) |
 | Benchmarks | `make bench` | prints measured timings |
 | WASM | `make wasm && make wasm-test` | Node smoke: 10/10 PASS |
 | Versions | `bash scripts/check_versions.sh` | all declarations agree |
+
+## Scale benchmarks
+
+```sh
+python3 scripts/bench_gen.py /tmp/bench/data            # 1,000 customers, 500 cars, 10k bookings
+python3 scripts/bench_boot.py build/car_rental /tmp/bench/data
+(cd /tmp/bench && car_rental --serve 8301 &) && python3 scripts/bench_rest.py --port 8301
+```
+
+See [BENCHMARKS.md](BENCHMARKS.md) for the methodology and the latest
+numbers.
 
 ## WebAssembly
 
@@ -81,7 +115,13 @@ calls need the import library named explicitly.
 ## Conventions
 
 - **Formatting is CI-enforced** — run `clang-format -i` (23.1.5)
-  before committing; the check job fails otherwise.
+  before committing; the check job fails otherwise. The long Persian
+  block at the end of the `I18n.cpp` table is fenced with
+  `// clang-format off`: clang-format never converges on it.
+- **Every UI string is translated** — add the Persian entry to the
+  table in `I18n.cpp`; `scripts/check_i18n.py` (CI) lists what is
+  missing. New menu options go into `manager_system/Menus.h` with the
+  next free number.
 - **Version declarations must agree** — `APP_VERSION` in
   `mainApp.cpp`, `project(... VERSION ...)` in `CMakeLists.txt` and
   `CITATION.cff` are cross-checked by a CI job and

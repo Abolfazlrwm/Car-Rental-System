@@ -10,6 +10,8 @@ make            # builds car_rental + unit_tests
 
 On first start the app seeds a demo fleet (8 cars) and three accounts,
 then saves everything to `data/` and reloads it on every later run.
+Since v3.15.0 every action that changes something is saved right away
+(see [Saving and data safety](#saving-and-data-safety)).
 
 ## Command-line flags
 
@@ -17,6 +19,11 @@ then saves everything to `data/` and reloads it on every later run.
 |---|---|
 | `--version`, `-v` | print version and exit |
 | `--help`, `-h` | show usage help and demo accounts |
+| `--no-color` | plain output (also when `NO_COLOR` is set) |
+| `--lang fa` / `--lang en` | Persian or English interface (remembered) |
+| `--demo` | narrated guided walkthrough on an in-memory fleet |
+| `--serve [port]`, `--bind ADDR`, `--token SECRET` | read-only REST API — see [API.md](API.md); prefer the `CRS_API_TOKEN` environment variable over `--token` |
+| `--reset-password USER` | offline recovery: set a new password for `USER` in `./data` and unlock the account (v3.15.0) |
 
 ## Demo accounts
 
@@ -26,9 +33,15 @@ then saves everything to `data/` and reloads it on every later run.
 | Staff | `sara` | `staff123` | fleet desk: handover, returns, maintenance |
 | Customer | `ali` | `customer123` | browse, reserve, renew, pay |
 
-Passwords are stored as salted SHA-256 hashes — nobody (including the
-manager) can read them back. Three consecutive wrong passwords block an
-account until a manager unblocks it.
+Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes (600,000
+iterations since v3.15.0) — nobody, including the manager, can read
+them back — and they are not echoed while you type on a terminal.
+New passwords need at least 8 characters. Three consecutive wrong
+passwords lock an account until a manager unlocks it or resets its
+password; if the last manager is locked out, run
+`car_rental --reset-password admin` on the machine that holds `data/`.
+**Change the demo passwords** (customer option 15, staff option 10,
+manager option 25) before real use.
 
 ## Main menu
 
@@ -40,7 +53,14 @@ account until a manager unblocks it.
 ```
 
 Self-registration always creates a **Customer** account. Staff and
-Manager accounts can only be created by a logged-in Manager.
+Manager accounts can only be created by a logged-in Manager. Usernames
+use letters, digits, `.`, `_` or `-` (Persian letters work too), up to
+32 characters. A failed login always prints the same message, whether
+the username exists or not.
+
+The menus below are printed in groups (Bookings, Find a car, …); the
+option **numbers** never change between releases, so scripts and
+muscle memory keep working.
 
 ## Dates are real calendar dates
 
@@ -63,12 +83,14 @@ older versions (bare day numbers) still load.
 | 5. Find cars free for a date range | fleet table of cars bookable for an exact range |
 | 6. Join a waitlist | wait for a booked/serviced car to free up |
 | 7. My waitlist (leave) | list your wishes, withdraw one |
-| 8. Renew a rental | extend your current rental if nobody is waiting |
+| 8. Renew a rental | extend your current rental by 1–365 days, as long as the extension does not run into another booking |
 | 9. Pay my bill | settle what you owe (rental + late penalties) |
 | 10. My loyalty card | your rank, points and progress to the next tier |
 | 11. Redeem points on my bill | turn points into a credit on what you owe |
 | 12. Logout | back to the main menu |
-| 13. Change a booking (move dates) | move one booking to new dates, or shift a whole series in one step; availability re-checked, a refused move changes nothing |
+| 13. Change a booking (move dates) | move one booking to new dates, or shift a whole series in one step; availability and your driving license re-checked, a refused move changes nothing |
+| 14. Cancel a booking (v3.15.0) | cancel one queued booking by its `#id`; the freed dates go straight to the waitlist |
+| 15. Change my password (v3.15.0) | current password, then the new one twice |
 
 A typical session:
 
@@ -85,9 +107,11 @@ A typical session:
 ```
 
 Reservations that overlap an existing booking for the same car are
-rejected by the double-booking guard. Renewing is refused when another
-customer is already waiting in that car's queue — first come, first
-served.
+rejected by the double-booking guard, and a pickup date in the past is
+refused. Renewing is refused only when the extension would run into
+another booking — the refusal names the latest possible return day.
+A recorded driving license must outlast every booking, move,
+renewal and waitlist wish.
 
 ### Recurring series (v3.0.0)
 
@@ -240,12 +264,23 @@ Loyalty points accrue on the invoiced (discounted) total.
 | 5. Send car to maintenance | take an idle car out of service |
 | 6. Finish maintenance | put the car back into `AVAILABLE`; a waiting wish is auto-booked |
 | 7. Show maintenance history | full log: date, description, cost |
-| 8. Serve waitlist now | book the best-fitting wish of a car on demand |
+| 8. Serve waitlist now | book the best-fitting wish of a car on demand (names the customer who got it) |
 | 9. Logout | back to the main menu |
+| 10. Change my password (v3.15.0) | current password, then the new one twice |
 
-The return flow asks for the **actual return date**; every day past the
-agreed end date is charged at **1.5 × the daily rate** and added to the
-customer's balance. After the return (and after every finished
+The return flow asks for the **actual return date** (it cannot lie
+before the pickup day); every day past the agreed end date is charged
+at **1.5 × the daily rate** and added to the customer's balance. Since
+v3.15.0 the desk sees the full invoice right away:
+
+```text
+  INVOICE | Quick R | ali
+  Rental    2026-12-07 -> 2026-12-08 (2 day(s) x 35.00)  70.00
+  Discount  3% Silver  -2.10
+  Late fee  1 day(s) late, returned 2026-12-09  52.50
+  TOTAL     120.40  (added to the customer's bill)
+  Loyalty   +15 points, rank now Silver
+``` After the return (and after every finished
 maintenance) the facade automatically promotes the best-fitting
 waitlisted wish into a reservation — option 8 covers the rare case a
 wish should jump the queue right now. Serving the waitlist requires the
@@ -272,16 +307,28 @@ wish should jump the queue right now. Serving the waitlist requires the
 | 15. Save & logout | save and return to the main menu |
 | 16. Exit program | save everything and quit |
 | 17. Monthly report (v3.0.0) | pick a year + month: rentals completed, revenue booked with the discounts/late-fee split, distinct customers, revenue by car and returns per day as bars, the busiest day — and the same numbers as `reports/monthly_YYYY-MM.csv` |
+| 18–20. Save as PNG | the monthly report, the loyalty overview or the analytics dashboard as an image (`reports/*.png`) |
+| 21. All reports as one PDF | the three reports consolidated into `reports/all_reports_YYYY-MM.pdf` |
+| 22. Driving licenses | review licenses expired or expiring within 30 days; record an expiry date |
+| 23. Fleet service | odometer and service interval per car, most urgent first; record a reading |
+| 24. Back up data files now | save, then copy every state file into `data/backups/<timestamp>/` |
+| 25. Change my password (v3.15.0) | current password, then the new one twice |
+| 26. Reset a user's password (v3.15.0) | give another account a new password and unlock it — the forgotten-password path |
+| 27. User directory (v3.15.0) | every account: role, locked or active, and for customers balance, rank and license |
+| 28. Change a car's daily rate (v3.15.0) | new rate for future invoices (returns are priced at return time) |
+| 29. Retire a car from the fleet (v3.15.0) | remove a car for good — refused while it is rented or booked; asks for the name twice; waitlist wishes for it are withdrawn |
 
-Every row above is also enforced inside the facade by the v2.5.0
-permission matrix: managing accounts and exporting reports is
-manager-only even if some future client skips the menus, and each
-denial is written to the audit trail with the missing permission
-named.
+Every row above is also enforced inside the facade by the permission
+matrix (v2.5.0, completed in v3.15.0): account and fleet management,
+exports, backups and the audit trail are manager-only, deliveries,
+returns and maintenance need staff rights — even if some future client
+skips the menus — and each denial is written to the audit trail with
+the missing permission named. A manager cannot block their own account
+or the last active manager.
 
 Options 2 and 3 show the **same data through two different structures**
 — insertion order via the doubly linked list, alphabetical via the AVL
-index. The app also saves automatically on exit.
+index.
 
 ### Search, statistics and reports
 
@@ -325,7 +372,9 @@ spreadsheets — and one JSON file:
   strings, all strings escaped per RFC 8259 — safe to feed straight
   into any script, spreadsheet or dashboard
 
-Both CSV files are plain CSV with a header line; the JSON layout is
+The CSV files are RFC 4180 CSV with a header line; text cells that
+start like a spreadsheet formula (`=`, `+`, `-`, `@`) are prefixed with
+`'` so Excel/LibreOffice show them as text. The JSON layout is
 sketched at the end of [DATA_FORMATS.md](DATA_FORMATS.md). The
 `reports/` folder is created on demand and git-ignored, since it is
 output, not state.
@@ -342,13 +391,29 @@ views can never drift apart.
 
 ## Maintenance
 
-Cars that are `AVAILABLE` can be sent to maintenance; rented or reserved
-cars are refused. Every intervention is appended to the car's history
-log (day, description, cost) and feeds into the income report as a cost.
+Any car that is not out with a customer can be sent to maintenance (a
+reserved car keeps its bookings queued). Every intervention is appended
+to the car's history log (day, description, cost) and feeds into the
+income report as a cost; since v3.15.0 the log survives restarts
+(`data/maintenance.csv`).
+
+## Saving and data safety
+
+- **Autosave** (v3.15.0): every action that changed something is saved
+  immediately — a crash or a closed terminal loses at most the action
+  in progress. Option 14 still saves on demand.
+- **Atomic writes**: each file is written to `<name>.tmp`, verified and
+  then renamed over the old one, so a full disk or a crash never leaves
+  a half-written file. A failed save says why, and *Exit* asks before
+  discarding unsaved work.
+- **Damaged files**: rows that cannot be loaded are skipped and listed
+  at startup instead of crashing the program; the untouched originals
+  are copied to `data/backups/load-repair-<timestamp>/` first.
 
 ## Where is my data?
 
-Three CSV files in `data/` next to the binary — see
+Seven CSV files in `data/` next to the binary — users, cars,
+reservations, waitlist, maintenance, audit log and rental history; see
 [DATA_FORMATS.md](DATA_FORMATS.md) for the exact layout. Deleting the
 `data/` folder resets the app; the demo seed returns on next start.
 
@@ -356,7 +421,12 @@ Three CSV files in `data/` next to the binary — see
 
 - **Input re-asks forever?** Every prompt validates and re-asks until
   the value is correct; `Ctrl-D` (EOF) exits cleanly instead of looping.
-- **Locked out?** Three wrong passwords block the account. Log in as a
-  manager and use *Unblock user* (demo: `admin` / `manager123`).
+- **Locked out?** Three wrong passwords lock the account. A manager can
+  unlock it (option 12) or set a new password (option 26). If no
+  manager can log in, stop the app and run
+  `car_rental --reset-password <username>` next to `data/`.
+- **"Some saved data was damaged"?** The listed rows were skipped; the
+  originals are in `data/backups/load-repair-<timestamp>/`. Fix the
+  rows (quoting, numbers) and copy the file back, or keep going.
 - **Weird fleet state from experiments?** Stop the app, delete `data/`,
   start again — the demo fleet is re-seeded.

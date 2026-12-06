@@ -16,6 +16,13 @@
  *
  *  Manager: everything. Staff: the front-desk trio (deliver,
  *  return, maintenance). Customer: no privileged calls.
+ *
+ *  v3.15.0 adds MANAGE_FLEET and MANAGE_DATA and makes the facade
+ *  check EVERY privileged operation - before, adding cars, the
+ *  maintenance transitions, deliveries, returns and backups had no
+ *  gate at all, so any logged-in customer could call them through
+ *  the API. New values are appended so existing ids keep their
+ *  numbers.
  * ============================================================
  */
 enum class Permission
@@ -27,6 +34,8 @@ enum class Permission
     HANDLE_DELIVERIES, // hand a reserved car to the customer
     PROCESS_RETURNS,   // process returns, penalties and invoices
     SEND_MAINTENANCE,  // maintenance transitions and logs
+    MANAGE_FLEET,      // add, re-price and retire cars (v3.15.0)
+    MANAGE_DATA,       // copy the data files into a backup (v3.15.0)
 };
 
 /// Stable kebab-case id, also used in audit details.
@@ -48,6 +57,10 @@ inline const char *permissionName(Permission p)
         return "process-returns";
     case Permission::SEND_MAINTENANCE:
         return "send-maintenance";
+    case Permission::MANAGE_FLEET:
+        return "manage-fleet";
+    case Permission::MANAGE_DATA:
+        return "manage-data";
     }
     return "unknown";
 }
@@ -60,7 +73,8 @@ inline std::vector<Permission> rolePermissions(const std::string &role)
         return {Permission::MANAGE_USERS,      Permission::EXPORT_REPORTS,
                 Permission::VIEW_ANALYTICS,    Permission::VIEW_AUDIT_LOG,
                 Permission::HANDLE_DELIVERIES, Permission::PROCESS_RETURNS,
-                Permission::SEND_MAINTENANCE};
+                Permission::SEND_MAINTENANCE,  Permission::MANAGE_FLEET,
+                Permission::MANAGE_DATA};
     if (role == "Staff")
         return {Permission::HANDLE_DELIVERIES, Permission::PROCESS_RETURNS,
                 Permission::SEND_MAINTENANCE};

@@ -63,6 +63,19 @@ jobs:
             echo "unknown option must fail"; exit 1
           fi
 
+      # v3.15.0: a closed stdin must end every session. Before the fix
+      # EOF answered the LAST menu option forever: the manager menu
+      # wrote a new backup directory every second until killed.
+      - name: EOF ends every session cleanly
+        run: |
+          mkdir -p /tmp/eof && cd /tmp/eof
+          for creds in "admin manager123" "sara staff123" "ali customer123"; do
+            set -- $creds
+            printf '2\n%s\n%s\n' "$1" "$2" \
+              | timeout 30 "$GITHUB_WORKSPACE/build/car_rental" --no-color > /dev/null
+          done
+          test ! -d data/backups
+
       # v3.4.0: the guided demo plays a whole shift unattended — this
       # also locks the demo script to the menus (any drift fails here).
       - name: Guided demo (--demo) plays a full shift
@@ -83,7 +96,16 @@ jobs:
           curl -fsS http://127.0.0.1:8199/health | grep -q '"ok"'
           curl -fsS http://127.0.0.1:8199/cars | grep -q '"count"'
           curl -fsS "http://127.0.0.1:8199/monthly?year=2026&month=11" | grep -q '"month"'
+          # v3.15.0 hardening: a DNS-rebinding Host is refused in open
+          # loopback mode, an idle client cannot stall the server, and
+          # SIGTERM stops it cleanly (exit 0, as docker stop expects).
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example.com' \
+                  http://127.0.0.1:8199/cars)" = 403
+          exec 3<>/dev/tcp/127.0.0.1/8199
+          curl -fsS --max-time 10 http://127.0.0.1:8199/health | grep -q '"ok"'
+          exec 3>&-
           kill %1
+          wait %1
 
   # The README promises Linux | macOS | Windows — prove all three.
   cross-platform:
@@ -121,7 +143,7 @@ jobs:
       - name: Build with sanitizers
         run: |
           g++ -std=c++17 -g -Wall -Wextra -fsanitize=address,undefined \
-              tests/test_main.cpp manager_system/*.cpp -o unit_tests_asan
+              tests/*.cpp manager_system/*.cpp -o unit_tests_asan
 
       - name: Run suite under sanitizers
         run: ./unit_tests_asan
@@ -160,13 +182,13 @@ jobs:
         run: |
           pip install clang-format==23.1.5
           clang-format --dry-run -Werror \
-              mainApp.cpp manager_system/*.cpp basic_structures/*.h \
-              tests/*.cpp
+              mainApp.cpp manager_system/*.cpp manager_system/*.h \
+              basic_structures/*.h tests/*.cpp tests/*.h
 
   # The version declared in CHANGELOG.md (release notes) must match the
   # project() version, CITATION.cff and the --version output of the app.
   versions:
-    name: Version declarations agree
+    name: Version declarations agree + i18n complete
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -174,6 +196,12 @@ jobs:
 
       - name: check_versions.sh
         run: bash scripts/check_versions.sh
+
+      # v3.15.0: every UI string and menu label must have a Persian
+      # translation (the manager menu silently fell back to English for
+      # three releases before this check existed).
+      - name: Persian translations complete
+        run: python3 scripts/check_i18n.py
 
   # Unit-test coverage with gcovr on a Debug + --coverage build; publishes
   # a Cobertura XML artifact and prints the per-file summary into the job

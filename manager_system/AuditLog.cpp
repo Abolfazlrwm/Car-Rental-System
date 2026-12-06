@@ -1,6 +1,9 @@
 #include "AuditLog.h"
 
 #include <fstream>
+#include <sstream>
+
+#include "AtomicFile.h"
 
 /* ============================================================
  *  Reading the trail
@@ -158,26 +161,30 @@ std::string unescapeField(const std::string &in)
  *  Persistence
  * ============================================================ */
 
+std::string AuditLog::toCSV() const
+{
+    std::ostringstream out;
+    out << "date,actor,action,result,detail\n";
+    entries_.forEach(
+        [&out](const AuditEntry &e)
+        {
+            out << escapeField(e.date) << ',' << escapeField(e.actor) << ','
+                << escapeField(e.action) << ',' << (e.allowed ? "ok" : "denied") << ','
+                << escapeField(e.detail) << '\n';
+        });
+    return out.str();
+}
+
 bool AuditLog::saveCSV(const std::string &path) const
 {
-    std::ofstream file(path);
-    if (!file)
-        return false;
-
-    file << "date,actor,action,result,detail\n";
-    entries_.forEach(
-        [&file](const AuditEntry &e)
-        {
-            file << escapeField(e.date) << ',' << escapeField(e.actor) << ','
-                 << escapeField(e.action) << ',' << (e.allowed ? "ok" : "denied") << ','
-                 << escapeField(e.detail) << '\n';
-        });
-    return true;
+    std::string error;
+    return writeFileAtomically(path, toCSV(), error);
 }
 
 bool AuditLog::loadCSV(const std::string &path)
 {
-    std::ifstream file(path);
+    entries_.clear();
+    std::ifstream file(path, std::ios::binary);
     if (!file)
         return false;
 
@@ -185,6 +192,8 @@ bool AuditLog::loadCSV(const std::string &path)
     std::getline(file, line); // header
     while (std::getline(file, line))
     {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back(); // file saved with CRLF line endings
         if (line.empty())
             continue;
         std::string f[5];

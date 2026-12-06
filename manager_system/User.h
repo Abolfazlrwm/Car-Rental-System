@@ -14,12 +14,19 @@
  *  Security model:
  *  - Passwords are NEVER stored in plain text. Each user gets a
  *    random 16-byte salt drawn from the OS CSPRNG; the stored value
- *    is PBKDF2-HMAC-SHA256(password, salt) over 100,000 iterations
- *    (RFC 2898, built on the repo's own SHA-256 primitive), so the
- *    cost of an offline guess is 100k hash calls per candidate and
- *    identical passwords still produce different digests.
+ *    is PBKDF2-HMAC-SHA256(password, salt) (RFC 8018, built on the
+ *    repo's own SHA-256 primitive), so identical passwords still
+ *    produce different digests and every offline guess costs the
+ *    full iteration count.
+ *  - (v3.15.0) Stored hashes are self-describing:
+ *        pbkdf2_sha256$600000$<64 hex chars>
+ *    New hashes use 600,000 iterations — OWASP's 2023 guidance for
+ *    PBKDF2-HMAC-SHA256. A legacy bare 64-hex digest (v3.4-v3.14) is
+ *    read as 100,000 iterations and transparently re-hashed at the
+ *    current count on the next successful login (needsRehash()).
  *  - After 3 failed login attempts the account is blocked and
- *    must be re-enabled by a Manager.
+ *    must be re-enabled by a Manager (or reset offline with
+ *    `car_rental --reset-password <user>`).
  *
  *  Class roles:
  *    Customer -> has a monetary balance (rental charges and
@@ -45,21 +52,40 @@ class User
 
     /* ---------------- Password handling ---------------- */
 
-    /// Hash + store a new password with a fresh CSPRNG salt.
+    /// Hash + store a new password with a fresh CSPRNG salt at the
+    /// current iteration count.
     void setPassword(const std::string &plainPassword);
 
-    /// Deterministic derivation used for stored credentials:
-    /// PBKDF2-HMAC-SHA256(password, salt), hex encoded. Static so the CSV
-    /// fixture tests can build rows exactly the way setPassword does.
+    /// The stored form for a password at the CURRENT iteration count:
+    /// "pbkdf2_sha256$<iterations>$<hex>". Static so the CSV fixture
+    /// tests can build rows exactly the way setPassword does.
     static std::string deriveHash(const std::string &salt, const std::string &plainPassword);
+
+    /// Raw PBKDF2-HMAC-SHA256(password, salt, iterations), one 32-byte
+    /// block, hex encoded — the primitive the known-answer tests pin.
+    static std::string pbkdf2Hex(const std::string &salt, const std::string &plainPassword,
+                                 int iterations);
+
+    /// Production PBKDF2 iteration count (OWASP 2023, PBKDF2-HMAC-SHA256).
+    static constexpr int DEFAULT_ITERATIONS = 600000;
+
+    /// Iteration count new hashes are created with (DEFAULT_ITERATIONS
+    /// unless a test lowered it).
+    static int currentIterations();
 
     /// Test hook: lower the PBKDF2 iteration count so the suite's many
     /// login attempts stay fast under the sanitizers. Clamped to
-    /// [1, 100000]; production code never calls it.
+    /// [1, 600000]; production code never calls it.
     static void setIterationsForTesting(int iterations);
 
-    /// Constant-shape comparison against the stored digest.
+    /// Constant-time comparison against the stored digest, using the
+    /// iteration count recorded in it (legacy digests: 100,000).
     bool verifyPassword(const std::string &plainPassword) const;
+
+    /// True when the stored hash is a legacy digest or uses a different
+    /// iteration count than currentIterations() — the facade re-hashes
+    /// on the next successful login. (v3.15.0)
+    bool needsRehash() const;
 
     /* ---------------- Persistence (CSV round-trip) ---------------- */
 
@@ -93,9 +119,6 @@ class User
             blocked_ = true;
     }
     void resetFailedLogins() { failedLogins_ = 0; }
-
-    /// Serialized form used by data/users.csv.
-    virtual std::string serializeExtra() const { return ""; }
 
   protected:
     std::string username_;
@@ -178,8 +201,6 @@ class Customer : public User
      */
     int licenseExpiry() const { return licenseExpiry_; }
     void setLicenseExpiry(int serial) { licenseExpiry_ = serial; }
-
-    std::string serializeExtra() const override;
 
   private:
     double balance_;

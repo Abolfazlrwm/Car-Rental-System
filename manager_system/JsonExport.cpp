@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Car.h"
+#include "Csv.h"
 #include "Date.h"
 #include "Loyalty.h"
 #include "RentalManager.h"
@@ -68,13 +69,14 @@ std::string jstr(const std::string &text)
     return '"' + jsonEscape(text) + '"';
 }
 
-/* Numbers go through the same default double formatting the CSV
- * reports use, so both files always agree on the figures. */
+/* Numbers go through the same cent-rounded formatting the CSV reports
+ * use (csv::formatMoney), so both files always agree on the figures —
+ * and, since v3.15.0, neither drops digits: the default stream
+ * formatting kept only six significant digits (123456.78 was written
+ * as 123457). NaN/Inf, which JSON cannot express, become 0. */
 std::string jnum(double value)
 {
-    std::ostringstream out;
-    out << value;
-    return out.str();
+    return csv::formatMoney(value);
 }
 
 } // namespace

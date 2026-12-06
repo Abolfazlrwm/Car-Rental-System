@@ -106,13 +106,25 @@ tree and asserting the height stays within the theoretical bound.
 ## ✨ Features
 
 **Accounts & security**
-- Customer self-registration; Manager creates Staff/Manager accounts
-- **PBKDF2-HMAC-SHA256** password storage (100,000 iterations, per-user CSPRNG salt) (implemented from scratch, verified
-  against official NIST test vectors)
-- Auto-block after 3 failed logins, Manager can unblock
-- **Permission matrix** (v2.5.0): manager / staff / customer rights
-  enforced by the facade itself — staff cannot manage accounts or
-  export reports, and every denial is audited
+- Customer self-registration; Manager creates Staff/Manager accounts;
+  usernames and passwords validated (8+ characters, NIST SP 800-63B)
+- **PBKDF2-HMAC-SHA256** password storage — 600,000 iterations (OWASP
+  2023) since v3.15.0, per-user CSPRNG salt, self-describing hashes;
+  legacy 100k hashes upgrade on the next login (implemented from
+  scratch, pinned by NIST SHA-256 and RFC 7914 PBKDF2 vectors)
+- Passwords are not echoed on a terminal; one failure message (and
+  equal hashing work) for unknown users and wrong passwords
+- Lock after 3 failed logins; managers unlock or **reset a password**,
+  everybody can **change their own** (v3.15.0); a manager can never
+  lock out themselves or the last active manager, and
+  `car_rental --reset-password USER` recovers a desk offline
+- **Permission matrix** (v2.5.0, every privileged call gated since
+  v3.15.0): manager / staff / customer rights enforced by the facade
+  itself — customers cannot hand over or return cars, staff cannot
+  manage accounts, the fleet, exports or backups — and every denial
+  is audited
+- **User directory** (v3.15.0): every account with role, lock state,
+  balance, rank and license on one manager screen
 - **Append-only audit trail** (v2.5.0): logins, privileged actions
   and denials round-trip through `data/audit_log.csv`; the manager
   menu lists the newest entries (denials in red)
@@ -131,7 +143,12 @@ tree and asserting the height stays within the theoretical bound.
   best-fitting wish into a real reservation the moment a return frees
   the window (or maintenance ends), FCFS tie-break, wishes persisted
   in `data/waitlist.csv`
-- Rental renewal with queue discipline (blocked when others wait)
+- Rental renewal by 1–365 days, refused only when the extension
+  would overlap another booking (v3.15.0)
+- **Cancel a booking** (v3.15.0): customers cancel one queued booking;
+  the freed dates go straight to the waitlist
+- Driving-license compliance on every path — bookings, series,
+  renewals, moves and waitlist wishes (moves and wishes since v3.15.0)
 - Case-insensitive **keyword search** across car names and brands
 - **Recurring reservations** (v3.0.0): book once and repeat — weekly,
   biweekly or monthly plans for 2–8 occurrences of the same car and
@@ -168,6 +185,8 @@ tree and asserting the height stays within the theoretical bound.
   discounted return announces the amount at the desk (`discount.applied`
   in the trail); points accrue on the invoiced (discounted) total
 - **Late-return penalty**: 1.5 × daily rate per late day
+- **Invoice at the desk** (v3.15.0): processing a return prints the
+  booked days × rate, discounts, late fee, total and points earned
 - Customer balances with one-tap bill payment
 - **Loyalty program** (v2.7.0): Bronze → Silver → Gold → Platinum
   ranks on lifetime points; every completed rental pays 1 point per
@@ -183,7 +202,9 @@ tree and asserting the height stays within the theoretical bound.
 - **Fleet statistics snapshot**: composition, utilization %, net
   revenue and the top-earning car in one screen
 - **One-click CSV reports**: name-sorted fleet sheet + live bookings
-  by start date, written to `reports/*.csv` for spreadsheets
+  by start date, written to `reports/*.csv` for spreadsheets — RFC
+  4180 quoting, money to the cent, formula-looking cells neutralised
+  against CSV injection (v3.15.0)
 - **One-file JSON export**: `reports/report.json` (stats + fleet +
   bookings + the loyalty program) with strict RFC 8259 escaping,
   validated by the suite's own JSON parser
@@ -197,14 +218,24 @@ tree and asserting the height stays within the theoretical bound.
   buckets, bookings per car, waitlist depth per car, the next pickups
   and overdue returns
 
-**Maintenance**
+**Fleet & maintenance**
 - Send to / return from maintenance, blocked while rented
-- Queryable history log with date, description and cost
+- Queryable history log with date, description and cost — persisted in
+  `data/maintenance.csv` since v3.15.0 (it used to vanish on restart)
+- **Re-price or retire a car** (v3.15.0): change a daily rate, or take
+  a car out of the fleet for good (refused while rented or booked;
+  completed rentals stay in the history ledger)
 
 **Persistence**
 - Full state round-trip: users (salted hashes, balances, blocked flags,
-  loyalty counters), cars (status, income), **live reservations** and
-  the **waitlist** in `data/*.csv`
+  loyalty counters, licenses), cars (status, income, service data),
+  **live reservations**, the **waitlist**, maintenance records, the
+  audit trail and the rental history in `data/*.csv`
+- **Safe by construction** (v3.15.0): one RFC 4180 codec for every
+  file, exact money values, atomic saves (temp file + rename),
+  **autosave after every change**, and a loader that skips damaged rows
+  with a report instead of crashing — after copying the originals to
+  `data/backups/load-repair-<timestamp>/`
 - Auto-seeded demo fleet on first run — clone, build, and it just works
 
 ---
@@ -420,10 +451,14 @@ No compiler needed anywhere.
 `./car_rental --serve [port]` starts a tiny HTTP server (default
 8080, bound to 127.0.0.1 unless `--bind` says otherwise, hand-rolled
 on POSIX sockets / Winsock — still zero dependencies) that exposes
-the manager's numbers as JSON. `--token=SECRET` switches on
-authenticated mode: every endpoint except `/health` then requires
-`Authorization: Bearer SECRET`, compared in constant time (v3.14.0,
-see [docs/API.md](docs/API.md)):
+the manager's numbers as JSON. A token (`CRS_API_TOKEN`, or
+`--token=SECRET`) switches on authenticated mode: every endpoint except
+`/health` then requires `Authorization: Bearer SECRET`, compared in
+constant time (v3.14.0, see [docs/API.md](docs/API.md)). Since v3.15.0
+the server also bounds slow clients (one idle connection used to block
+everyone), survives clients that hang up mid-response, rejects
+non-loopback `Host` headers in open loopback mode (DNS rebinding),
+sanitises its log lines and stops cleanly on SIGTERM:
 
 | Endpoint | Returns |
 | --- | --- |
@@ -435,7 +470,7 @@ see [docs/API.md](docs/API.md)):
 | `GET /stats` | FleetStats + waitlist depth |
 | `GET /loyalty` | the program snapshot |
 | `GET /audit?limit=N` | newest audit entries (1..500) |
-| `GET /pickups?days=N` | upcoming pickups (1..30) |
+| `GET /pickups?days=N` | upcoming pickups fleet-wide (1..30) — always empty before v3.15.0 |
 | `GET /monthly?year=Y&month=M` | the monthly report |
 | `GET /reports/monthly.png?year=Y&month=M` | the monthly report as PNG (v3.9.0) |
 | `GET /reports/loyalty.png` | the loyalty overview as PNG (v3.9.0) |
@@ -447,10 +482,10 @@ see [docs/API.md](docs/API.md)):
 curl -s http://127.0.0.1:8080/cars | python3 -m json.tool
 curl -s "http://127.0.0.1:8080/monthly?year=2026&month=11"
 
-# authenticated mode (v3.14.0)
-TOKEN="$(openssl rand -hex 32)"
-./car_rental --serve 8081 --token="$TOKEN" &
-curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8081/cars
+# authenticated mode (v3.14.0) - the env var keeps the token out of `ps`
+export CRS_API_TOKEN="$(openssl rand -hex 32)"
+./car_rental --serve 8081 &
+curl -s -H "Authorization: Bearer $CRS_API_TOKEN" http://127.0.0.1:8081/cars
 ```
 
 Read-only by design — mutations stay in the TUI where every change
@@ -461,9 +496,9 @@ router but reports `serve()` unavailable. In Docker, the process must bind to th
 publish the port only on a trusted network and enable a bearer token:
 
 ```bash
-TOKEN="$(openssl rand -hex 32)"
-docker run -d -p 8080:8080 ghcr.io/abolfazlrwm/car-rental-system:latest \
-  --serve=8080 --bind=0.0.0.0 --token="$TOKEN"
+printf 'CRS_API_TOKEN=%s\n' "$(openssl rand -hex 32)" > api.env
+docker run -d -p 8080:8080 --user "$(id -u):$(id -g)" --env-file api.env \
+  ghcr.io/abolfazlrwm/car-rental-system:latest --serve=8080 --bind=0.0.0.0
 ```
 
 The API is plain HTTP; terminate TLS at a trusted reverse proxy for
@@ -485,22 +520,34 @@ Car-Rental-System/
 │   ├── MonthlyReport.{h,cpp}# month aggregation (pure, unit-tested)
 │   ├── JsonExport.{h,cpp}   # RFC 8259 report writer + escaper
 │   ├── AuditLog.{h,cpp}     # append-only trail + CSV round-trip
-│   ├── Permissions.h        # the 7-permission role matrix
+│   ├── Permissions.h        # the 9-permission role matrix
+│   ├── Csv.{h,cpp}          # RFC 4180 codec, exact numbers (v3.15.0)
+│   ├── AtomicFile.{h,cpp}   # temp-file + rename saves (v3.15.0)
+│   ├── Validation.{h,cpp}   # input rules for new data (v3.15.0)
+│   ├── Menus.h              # console menus as data (v3.15.0)
+│   ├── RestServer.{h,cpp}   # read-only HTTP API, hardened (v3.7.0+)
 │   ├── WaitlistEntry.{h,cpp}# a wish: car + range + FCFS join order
 │   ├── User.{h,cpp}         # User → Customer / Staff / Manager
 │   ├── Car.{h,cpp}          # status, income ledger, maintenance log
 │   ├── Reservation.{h,cpp}  # booking + priority rule
 │   ├── Date.{h,cpp}         # ISO calendar layer (leap years included)
 │   └── SHA256.{h,cpp}       # FIPS 180-4, dependency-free
-│                           # passwords: PBKDF2-HMAC-SHA256 (100k iters,
+│                           # passwords: PBKDF2-HMAC-SHA256 (600k iters,
 │                           # CSPRNG 16-byte salt, constant-time compare)
 ├── basic_structures/        # hand-written generic containers (header-only)
-│   ├── AVLTree.h            # self-balancing BST (LL/RR/LR/RL rotations)
+│   ├── AVLTree.h            # self-balancing BST: insert + erase, 4 rotations
 │   ├── HashTable.h          # separate chaining + rehashing
 │   ├── PriorityQueue.h      # binary min-heap, auto-growing
 │   └── DoublyLinkedList.h   # O(1) pushes at both ends
-├── tests/test_main.cpp      # 5,674 checks, dependency-free framework
-├── scripts/demo.sh          # scripted end-to-end walkthrough
+├── tests/                   # 6,253 checks, dependency-free framework
+│   ├── TestFramework.h      # CHECK / CHECK_EQ runner
+│   ├── test_main.cpp        # suites grown release by release
+│   └── test_hardening.cpp   # v3.15.0 audit regressions + new features
+├── scripts/
+│   ├── demo.sh              # scripted end-to-end walkthrough
+│   ├── check_versions.sh    # version declarations agree (CI)
+│   ├── check_i18n.py        # every UI string translated (CI)
+│   └── bench_{gen,boot,rest}.py # scale benchmarks (docs/BENCHMARKS.md)
 ├── benchmarks/
 │   └── bench_containers.cpp # `make bench` — ours vs std, measured
 ├── docs/
@@ -568,22 +615,46 @@ The suite needs no external framework and runs in milliseconds:
   [ ok ] RentalHistory: ledger & CSV round-trip
   [ ok ] Monthly report: builder maths
   [ ok ] RentalManager: monthly report flow
+  ...
+  [ ok ] v3.15 CSV codec
+  [ ok ] v3.15 validation rules
+  [ ok ] v3.15 atomic file writes
+  [ ok ] v3.15 persistence hardening
+  [ ok ] v3.15 authentication hardening
+  [ ok ] v3.15 access control at the facade
+  [ ok ] v3.15 booking rule fixes
+  [ ok ] v3.15 REST hardening
+  [ ok ] v3.15 AVL erase
+  [ ok ] v3.15 cancel a booking
+  [ ok ] v3.15 password lifecycle & user directory
+  [ ok ] v3.15 fleet lifecycle & invoices
+  [ ok ] v3.15 CLI server & recovery flags
 
-5674 checks, 0 failure(s)
+6253 checks, 0 failure(s)
 ALL TESTS PASSED
 ```
 
 Notable regression tests — each one reproduces a bug that existed in
-v1.0: segfault on unknown login, income double-count, fake renewal,
-self-registered managers, silent drops on a full heap.
+an earlier release: segfault on unknown login, income double-count,
+fake renewal, self-registered managers, silent drops on a full heap
+(v1.0); and from the v3.15.0 audit, the CSV-injection privilege
+escalation, the startup crash on a comma, the type confusion and
+out-of-bounds write reachable from data files, lost maintenance
+history, money precision loss, customer-callable returns and the
+license bypass by rescheduling.
 
-Memory safety is verified with `g++ -fsanitize=address,undefined`.
+Memory safety is verified with `g++ -fsanitize=address,undefined`
+(with leak detection) on every push. CI also replays the binary
+itself: EOF must end every session, and the REST server must refuse a
+rebinding `Host`, outlive an idle client and exit cleanly on SIGTERM.
 
-**Line coverage: 92%** — measured with gcovr (`make coverage`) over the
-`manager_system` modules and headers on a `--coverage` build; the
-interactive `mainApp.cpp` console layer is proven separately by the
-CLI-contract job (`--help` / `--version` / `--no-color` / unknown
-options). CI publishes the full per-file Cobertura report as a build
+**Line coverage: 89%** — measured with gcovr (`make coverage`) over the
+`manager_system` modules and headers on a `--coverage` build (v3.15.0;
+the hardened REST socket loop grew and can only run against real
+sockets, so it is exercised by CI's live REST smoke rather than by the
+unit suite). The interactive `mainApp.cpp` console layer is proven
+separately by the CLI-contract jobs (`--help` / `--version` /
+`--no-color` / unknown options, EOF handling, the guided demo). CI publishes the full per-file Cobertura report as a build
 artifact on every push, alongside the WebAssembly smoke test
 (`make wasm-test`) that runs the compiled browser binary through a
 scripted session in Node.
@@ -619,6 +690,10 @@ scripted session in Node.
   login and above My reservations, series tags included (v3.1.0)
 - [x] Change a booking — move one booking or shift a whole series
   in one step, availability re-checked and re-quoted (v3.2.0)
+- [x] Engineering audit — injection-proof persistence, atomic saves
+  and autosave, 600k-iteration PBKDF2, complete facade RBAC, REST
+  hardening; cancel bookings, password lifecycle, user directory,
+  retire/re-price cars, invoices at the desk (v3.15.0)
 
 ## 📚 Documentation
 

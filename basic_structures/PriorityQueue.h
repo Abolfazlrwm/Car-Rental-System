@@ -100,7 +100,7 @@ class PriorityQueue
 
   public:
     explicit PriorityQueue(Comparator higherPriority)
-        : heap_(nullptr), capacity_(0), size_(0), higherPriority_(higherPriority)
+        : heap_(nullptr), capacity_(0), size_(0), higherPriority_(std::move(higherPriority))
     {
         grow(); // start with a small initial block
     }

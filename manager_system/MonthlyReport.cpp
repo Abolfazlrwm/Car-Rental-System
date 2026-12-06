@@ -1,6 +1,7 @@
 #include "MonthlyReport.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 
 /* ============================================================
@@ -49,11 +50,15 @@ MonthlyReport buildMonthlyReport(const RentalHistory &history, int year, int mon
             if (!known)
                 cars.push_back(CarRevenue{r.carName, 1, r.total});
 
-            // Day of month from the ISO string — the
-            // return date is already calendar-validated.
+            // Day of month from the ISO string. The loader only admits
+            // calendar-valid return dates, but the parse stays
+            // exception-free: a stray non-digit must never throw out of
+            // a report screen or the REST /monthly endpoint.
             int day = 0;
-            if (r.returnISO.size() == 10)
-                day = std::stoi(r.returnISO.substr(8, 2));
+            if (r.returnISO.size() == 10 &&
+                std::isdigit(static_cast<unsigned char>(r.returnISO[8])) &&
+                std::isdigit(static_cast<unsigned char>(r.returnISO[9])))
+                day = (r.returnISO[8] - '0') * 10 + (r.returnISO[9] - '0');
             if (day >= 1 && day <= 31)
                 ++dayCounts[day];
         });
@@ -80,7 +85,7 @@ MonthlyReport buildMonthlyReport(const RentalHistory &history, int year, int mon
             report.topDay = day;
             report.topDayRentals = dayCounts[day];
         }
-        char label[4];
+        char label[16]; // roomy: day is 1..31, but -Wformat-truncation cannot prove it
         std::snprintf(label, sizeof label, "%02d", day);
         report.perDay.push_back(NamedCount{label, dayCounts[day]});
     }

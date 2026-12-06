@@ -126,24 +126,6 @@ const Pair kTable[] = {
      "اعمال می‌شود\n  بازخرید       "
      "     : 10 امتیاز = 1.00 تخفیف قبض "
      "(حداقل 50، گام‌های 10)\n"},
-    {"  1. View fleet\n  2. Search car by name\n  3. My "
-     "reservations\n  4. Make a reservation\n  5. Find "
-     "cars free for a date range\n  6. Join a waitlist\n"
-     "  7. My waitlist (leave)\n  8. Renew a rental\n  "
-     "9. Pay my bill\n 10. My loyalty card\n 11. Redeem "
-     "points on my bill\n 12. Logout\n 13. Change a "
-     "booking (move dates)\n",
-     "  1. مشاهدهٔ ناوگان\n  2. "
-     "جست‌وجوی خودرو با نام\n  3. "
-     "رزروهای من\n  4. ثبت رزرو\n  5. "
-     "خودروهای آزاد در یک بازه\n  "
-     "6. عضویت در صف انتظار\n  7. صف "
-     "انتظار من (خروج)\n  8. تمدید "
-     "اجاره\n  9. پرداخت قبض\n 10. "
-     "کارت وفاداری\n 11. بازخرید "
-     "امتیاز از قبض\n 12. خروج از "
-     "حساب\n 13. تغییر یک رزرو "
-     "(جابه‌جایی تاریخ)\n"},
     {"\n===== CUSTOMER MENU | ", "\n===== منوی مشتری | "},
     {" | balance due: ", " | بدهی: "},
     {"  Choice: ", "  انتخاب: "},
@@ -268,19 +250,6 @@ const Pair kTable[] = {
     {"  Choose 1 (single booking) or 2 (series).\n", "  1 (تک رزرو) یا 2 (سری) را "
                                                      "انتخاب کنید.\n"},
     {"\n===== STAFF MENU | ", "\n===== منوی کارمند | "},
-    {"  1. View fleet\n  2. Search car by name\n  3. "
-     "Deliver car to customer\n  4. Process car return "
-     "(with penalty)\n  5. Send car to maintenance\n  6."
-     " Finish maintenance\n  7. Show maintenance "
-     "history\n  8. Serve waitlist now\n  9. Logout\n",
-     "  1. مشاهدهٔ ناوگان\n  2. "
-     "جست‌وجوی خودرو با نام\n  3. "
-     "تحویل خودرو به مشتری\n  4. "
-     "ثبت بازگشت خودرو (با جریمه)"
-     "\n  5. ارسال به تعمیرات\n  6. "
-     "پایان تعمیرات\n  7. نمایش "
-     "سابقهٔ تعمیرات\n  8. سرویس صف"
-     " انتظار\n  9. خروج از حساب\n"},
     {"  Car handed over. Drive safe!\n", "  خودرو تحویل شد. رانندگی "
                                          "ایمن!\n"},
     {"  Delivery failed: ", "  خطای تحویل: "},
@@ -380,42 +349,6 @@ const Pair kTable[] = {
     {"Returns per day", "بازگشت‌ها در هر روز"},
     {" return(s))\n", " بازگشت)\n"},
     {"\n  Busiest day: ", "\n  شلوغ‌ترین روز: "},
-    {"  1. Add car\n  2. View fleet (insertion order)\n "
-     " 3. View fleet (sorted by name - AVL index)\n  4."
-     " Search fleet by keyword\n  5. Fleet statistics\n "
-     " 6. Fleet analytics dashboard\n  7. Audit log "
-     "(who did what)\n  8. Loyalty program overview\n  "
-     "9. Income report\n 10. Export CSV & JSON reports\n"
-     " 11. Block user\n 12. Unblock user\n 13. Create "
-     "staff account\n 14. Save data to disk\n 15. Save &"
-     " logout\n 16. Exit program\n 17. Monthly report "
-     "(revenue & bookings)\n 18. Save monthly report as"
-     " PNG\n 19. Save loyalty overview as PNG\n 20. Save"
-     " analytics dashboard as PNG\n 21. Save all three "
-     "reports as one PDF\n",
-     "  1. افزودن خودرو\n  2. مشاهدهٔ"
-     " ناوگان (ترتیب افزودن)\n  3. "
-     "مشاهدهٔ ناوگان (مرتب بر "
-     "اساس نام - شاخص AVL)\n  4. "
-     "جست‌وجوی ناوگان با "
-     "کلیدواژه\n  5. آمار ناوگان\n  6."
-     " داشبورد تحلیلی ناوگان\n  7. "
-     "لاگ حسابرسی (چه‌کسی "
-     "چه‌کاری)\n  8. نمای برنامهٔ "
-     "وفاداری\n  9. گزارش درآمد\n 10. "
-     "خروجی CSV و JSON\n 11. مسدودکردن "
-     "کاربر\n 12. رفع مسدودی کاربر\n "
-     "13. ساخت حساب کارمند\n 14. "
-     "ذخیرهٔ داده‌ها روی دیسک\n "
-     "15. ذخیره و خروج از حساب\n 16. "
-     "خروج از برنامه\n 17. گزارش "
-     "ماهانه (درآمد و رزروها)\n 18. "
-     "ذخیرهٔ گزارش ماهانه "
-     "به‌صورت PNG\n 19. ذخیرهٔ نمای "
-     "وفاداری به‌صورت PNG\n 20. "
-     "ذخیرهٔ داشبورد تحلیلی "
-     "به‌صورت PNG\n 21. ذخیرهٔ هر "
-     "سهٔ گزارش در یک PDF\n"},
     {"\n===== MANAGER MENU | ", "\n===== منوی مدیر | "},
     {"  Brand: ", "  برند: "},
     {"  Price per day: ", "  قیمت روزانه: "},
@@ -492,11 +425,6 @@ const Pair kTable[] = {
      "-----------------\n",
      "\n  ----------------- گزارش درآمد "
      "-----------------\n"},
-    {" 22. Driving licenses (review & record)\n",
-     " 22. گواهینامه‌ها (بازبینی و ثبت)\n"},
-    {" 23. Fleet service (odometer & status)\n", " 23. سرویس ناوگان (کارکرد و وضعیت)\n"},
-    {" 24. Back up data files now\n",
-     " 24. پشتیبان‌گیری فوری از داده‌ها\n"},
     {"\n  Driving licenses - expired or expiring within 30 days:\n",
      "\n  گواهینامه‌ها — منقضی یا در آستانهٔ ۳۰ روز:\n"},
     {"    none.\n", "    هیچ.\n"},
@@ -526,6 +454,162 @@ const Pair kTable[] = {
     {"  NET revenue", "  درآمد خالص"},
     {"  --serve and --demo cannot be combined.\n", "  --serve و --demo با هم جمع "
                                                    "نمی‌شوند.\n"},
+    // ---- v3.15.0: per-label menus, new screens and facade messages ----
+    // clang-format off: long Persian literals make clang-format oscillate
+    // between line breaks (it never converges), so this block is laid
+    // out by hand - one entry per line.
+    {"Account", "حساب کاربری"},
+    {"Bill & loyalty", "قبض و وفاداری"},
+    {"Bookings", "رزروها"},
+    {"Data", "داده‌ها"},
+    {"Find a car", "یافتن خودرو"},
+    {"Fleet", "ناوگان"},
+    {"Front desk", "پیشخوان"},
+    {"People", "کاربران"},
+    {"Reports", "گزارش‌ها"},
+    {"Waitlist", "صف انتظار"},
+    {"Cancel a booking", "لغو یک رزرو"},
+    {"Change a car's daily rate", "تغییر نرخ روزانهٔ خودرو"},
+    {"Change my password", "تغییر رمز عبور من"},
+    {"Driving licenses (review & record)", "گواهینامه‌ها (بازبینی و ثبت)"},
+    {"Fleet service (odometer & status)", "سرویس ناوگان (کارکرد و وضعیت)"},
+    {"Back up data files now", "پشتیبان‌گیری فوری از داده‌ها"},
+    {"Reset a user's password", "بازنشانی رمز عبور کاربر"},
+    {"Retire a car from the fleet", "خارج‌کردن خودرو از ناوگان"},
+    {"User directory", "فهرست کاربران"},
+    {"\n  INVOICE | ", "\n  صورت‌حساب | "},
+    {"\n  Input closed - saving and exiting.\n", "\n  ورودی بسته شد — ذخیره و خروج.\n"},
+    {"\n  Offline password reset for ", "\n  بازنشانی آفلاین رمز عبور برای "},
+    {"\n  USER DIRECTORY (", "\n  فهرست کاربران ("},
+    {"\n--- CHANGE MY PASSWORD ---\n", "\n--- تغییر رمز عبور من ---\n"},
+    {"    ... and ", "    ... و "},
+    {" more.\n", " مورد دیگر.\n"},
+    {"  (added to the customer's bill)\n", "  (به قبض مشتری افزوده شد)\n"},
+    {"  Booking #id to cancel (empty = keep all): ", "  شمارهٔ رزرو برای لغو (خالی = نگه‌داشتن همه): "},
+    {"  Car to retire: ", "  خودرو برای خارج‌کردن: "},
+    {"  Could not save data: ", "  ذخیرهٔ داده‌ها ممکن نشد: "},
+    {"  Current daily rate: ", "  نرخ روزانهٔ فعلی: "},
+    {"  Current password: ", "  رمز عبور فعلی: "},
+    {"  Daily rate updated - returns are invoiced at the new rate.\n", "  نرخ روزانه به‌روز شد — بازگشت‌ها با نرخ جدید صورت‌حساب می‌شوند.\n"},
+    {"  Data saved again - the earlier problem is resolved.\n", "  داده‌ها دوباره ذخیره شد — مشکل قبلی برطرف شد.\n"},
+    {"  Discount  ", "  تخفیف     "},
+    {"  Exit anyway and LOSE the unsaved changes? (y/N): ", "  با این حال خارج می‌شوید و تغییرات ذخیره‌نشده از دست برود؟ (y/N): "},
+    {"  Late fee  ", "  جریمهٔ تأخیر  "},
+    {"  Logged out - the data is NOT saved yet; it is retried\n  on the next action and at exit.\n", "  از حساب خارج شدید — داده‌ها هنوز ذخیره نشده‌اند؛ ذخیره در\n  اقدام بعدی و هنگام خروج دوباره تلاش می‌شود.\n"},
+    {"  Login failed: wrong username or password, or the account is\n  locked (3 failed attempts lock it - ask a manager).\n", "  ورود ناموفق: نام کاربری یا رمز عبور نادرست است، یا حساب\n  قفل شده (۳ تلاش ناموفق حساب را قفل می‌کند — به مدیر بگویید).\n"},
+    {"  Loyalty   +", "  وفاداری   +"},
+    {"  Move one with option 13, cancel one with option 14.\n", "  برای جابه‌جایی گزینهٔ ۱۳ و برای لغو گزینهٔ ۱۴ را بزنید.\n"},
+    {"  New daily rate: ", "  نرخ روزانهٔ جدید: "},
+    {"  New password (min 8 chars): ", "  رمز عبور جدید (حداقل ۸ نویسه): "},
+    {"  Not confirmed - the car stays in the fleet.\n", "  تأیید نشد — خودرو در ناوگان می‌ماند.\n"},
+    {"  Password (min 8 chars): ", "  رمز عبور (حداقل ۸ نویسه): "},
+    {"  Password changed.\n", "  رمز عبور تغییر کرد.\n"},
+    {"  Password of \"", "  رمز عبور «"},
+    {"  Password set and account unlocked - you can log in now.\n", "  رمز عبور تنظیم و حساب باز شد — اکنون می‌توانید وارد شوید.\n"},
+    {"  Rental    ", "  اجاره     "},
+    {"  Repeat the new password: ", "  تکرار رمز عبور جدید: "},
+    {"  Restored the previous session from browser storage.\n", "  نشست قبلی از حافظهٔ مرورگر بازیابی شد.\n"},
+    {"  Staying in the program - free up disk space or fix the folder\n  permissions, then save again (manager option 14).\n", "  در برنامه می‌مانید — فضای دیسک را آزاد یا مجوزهای پوشه را\n  اصلاح کنید و دوباره ذخیره کنید (گزینهٔ ۱۴ مدیر).\n"},
+    {"  TOTAL     ", "  جمع کل    "},
+    {"  The original files were preserved in ", "  فایل‌های اصلی نگه‌داری شدند در "},
+    {"  The pickup date has already passed - choose today or later.\n", "  تاریخ تحویل گذشته است — امروز یا بعد از آن را انتخاب کنید.\n"},
+    {"  The two new passwords differ - nothing changed.\n", "  دو رمز عبور جدید یکسان نیستند — چیزی تغییر نکرد.\n"},
+    {"  Type the car name again to confirm: ", "  برای تأیید، نام خودرو را دوباره بنویسید: "},
+    {"  Usernames: letters, digits, '.', '_' or '-' (up to 32).\n", "  نام کاربری: حرف، رقم، '.'، '_' یا '-' (حداکثر ۳۲).\n"},
+    {"  Warning: some saved data was damaged - ", "  هشدار: بخشی از داده‌های ذخیره‌شده آسیب دیده بود — "},
+    {" accounts)\n", " حساب)\n"},
+    {" cancelled.\n", " لغو شد.\n"},
+    {" day(s) late, returned ", " روز تأخیر، بازگشت در "},
+    {" points, rank now ", " امتیاز، رتبهٔ فعلی "},
+    {" row(s) skipped, ", " ردیف کنار گذاشته شد، "},
+    {" value(s) reset to safe defaults:\n", " مقدار به پیش‌فرض امن برگشت:\n"},
+    {" waitlist wish(es) for it were withdrawn.\n", " درخواست صف انتظار برای آن لغو شد.\n"},
+    {"\" reset; the account is unlocked.\n", "» بازنشانی شد؛ حساب باز شد.\n"},
+    {"\" retired from the fleet.\n", "» از ناوگان خارج شد.\n"},
+    {"  \"", "  «"},
+    {"% long rental", "٪ اجارهٔ طولانی"},
+    {"BALANCE", "بدهی"},
+    {"LICENSE", "گواهینامه"},
+    {"LOCKED", "قفل"},
+    {"ROLE", "نقش"},
+    {"TIER", "رتبه"},
+    {"USERNAME", "نام کاربری"},
+    {"active", "فعال"},
+    {"Username cannot be empty.", "نام کاربری نمی‌تواند خالی باشد."},
+    {"Username is too long (at most 32 characters).", "نام کاربری بیش از حد طولانی است (حداکثر ۳۲ نویسه)."},
+    {"Username is not valid UTF-8 text.", "نام کاربری متن UTF-8 معتبری نیست."},
+    {"Username must start with a letter or a digit.", "نام کاربری باید با حرف یا رقم شروع شود."},
+    {"Username may only use letters, digits, '.', '_' and '-'.", "نام کاربری فقط می‌تواند حرف، رقم، '.'، '_' و '-' داشته باشد."},
+    {"Password must be at least 8 characters.", "رمز عبور باید دست‌کم ۸ نویسه باشد."},
+    {"Password is too long (at most 128 characters).", "رمز عبور بیش از حد طولانی است (حداکثر ۱۲۸ نویسه)."},
+    {"Password cannot contain line breaks or NUL bytes.", "رمز عبور نمی‌تواند شکست خط یا بایت NUL داشته باشد."},
+    {"Username already taken.", "این نام کاربری قبلاً گرفته شده است."},
+    {"Role must be Staff or Manager.", "نقش باید Staff یا Manager باشد."},
+    {"Only managers can create staff accounts.", "فقط مدیران می‌توانند حساب کارمند بسازند."},
+    {"A car with this name already exists.", "خودرویی با این نام از قبل وجود دارد."},
+    {"Car name cannot be empty.", "نام خودرو نمی‌تواند خالی باشد."},
+    {"Car name is too long (at most 40 characters).", "نام خودرو بیش از حد طولانی است (حداکثر ۴۰ نویسه)."},
+    {"Car name contains invalid characters.", "نام خودرو نویسه‌های نامعتبر دارد."},
+    {"Car name cannot start or end with a space.", "نام خودرو نمی‌تواند با فاصله شروع یا تمام شود."},
+    {"Brand cannot be empty.", "برند نمی‌تواند خالی باشد."},
+    {"Brand is too long (at most 40 characters).", "برند بیش از حد طولانی است (حداکثر ۴۰ نویسه)."},
+    {"Brand contains invalid characters.", "برند نویسه‌های نامعتبر دارد."},
+    {"Brand cannot start or end with a space.", "برند نمی‌تواند با فاصله شروع یا تمام شود."},
+    {"Daily rate must be a number above 0 and at most 100000.", "نرخ روزانه باید عددی بزرگ‌تر از ۰ و حداکثر ۱۰۰۰۰۰ باشد."},
+    {"Only managers can add cars.", "فقط مدیران می‌توانند خودرو اضافه کنند."},
+    {"You cannot block your own account.", "نمی‌توانید حساب خودتان را مسدود کنید."},
+    {"Refused: that is the last active manager account.", "رد شد: این آخرین حساب مدیر فعال است."},
+    {"No such user.", "چنین کاربری وجود ندارد."},
+    {"Only managers can block accounts.", "فقط مدیران می‌توانند حساب‌ها را مسدود کنند."},
+    {"Log in first.", "ابتدا وارد شوید."},
+    {"The current password is wrong.", "رمز عبور فعلی نادرست است."},
+    {"Wrong current password - the account is now locked; a manager can unlock it.", "رمز عبور فعلی نادرست است — حساب اکنون قفل شد؛ مدیر می‌تواند آن را باز کند."},
+    {"The new password must differ from the current one.", "رمز عبور جدید باید با رمز فعلی متفاوت باشد."},
+    {"Only managers can reset passwords.", "فقط مدیران می‌توانند رمز عبور را بازنشانی کنند."},
+    {"Use 'Change my password' for your own account.", "برای حساب خودتان از «تغییر رمز عبور من» استفاده کنید."},
+    {"Only managers can change daily rates.", "فقط مدیران می‌توانند نرخ روزانه را تغییر دهند."},
+    {"Car not found.", "خودرو یافت نشد."},
+    {"View fleet", "مشاهدهٔ ناوگان"},
+    {"Search car by name", "جست‌وجوی خودرو با نام"},
+    {"My reservations", "رزروهای من"},
+    {"Make a reservation", "ثبت رزرو"},
+    {"Find cars free for a date range", "خودروهای آزاد در یک بازه"},
+    {"Join a waitlist", "عضویت در صف انتظار"},
+    {"My waitlist (leave)", "صف انتظار من (خروج)"},
+    {"Renew a rental", "تمدید اجاره"},
+    {"Pay my bill", "پرداخت قبض"},
+    {"My loyalty card", "کارت وفاداری"},
+    {"Redeem points on my bill", "بازخرید امتیاز از قبض"},
+    {"Logout", "خروج از حساب"},
+    {"Change a booking (move dates)", "تغییر یک رزرو (جابه‌جایی تاریخ)"},
+    {"Deliver car to customer", "تحویل خودرو به مشتری"},
+    {"Process car return (with penalty)", "ثبت بازگشت خودرو (با جریمه)"},
+    {"Send car to maintenance", "ارسال به تعمیرات"},
+    {"Finish maintenance", "پایان تعمیرات"},
+    {"Show maintenance history", "نمایش سابقهٔ تعمیرات"},
+    {"Serve waitlist now", "سرویس صف انتظار"},
+    {"Add car", "افزودن خودرو"},
+    {"View fleet (insertion order)", "مشاهدهٔ ناوگان (ترتیب افزودن)"},
+    {"View fleet (sorted by name - AVL index)", "مشاهدهٔ ناوگان (مرتب بر اساس نام - شاخص AVL)"},
+    {"Search fleet by keyword", "جست‌وجوی ناوگان با کلیدواژه"},
+    {"Fleet statistics", "آمار ناوگان"},
+    {"Fleet analytics dashboard", "داشبورد تحلیلی ناوگان"},
+    {"Audit log (who did what)", "لاگ حسابرسی (چه‌کسی چه‌کاری)"},
+    {"Loyalty program overview", "نمای برنامهٔ وفاداری"},
+    {"Income report", "گزارش درآمد"},
+    {"Export CSV & JSON reports", "خروجی CSV و JSON"},
+    {"Block user", "مسدودکردن کاربر"},
+    {"Unblock user", "رفع مسدودی کاربر"},
+    {"Create staff account", "ساخت حساب کارمند"},
+    {"Save data to disk", "ذخیرهٔ داده‌ها روی دیسک"},
+    {"Save & logout", "ذخیره و خروج از حساب"},
+    {"Exit program", "خروج از برنامه"},
+    {"Monthly report (revenue & bookings)", "گزارش ماهانه (درآمد و رزروها)"},
+    {"Save monthly report as PNG", "ذخیرهٔ گزارش ماهانه به‌صورت PNG"},
+    {"Save loyalty overview as PNG", "ذخیرهٔ نمای وفاداری به‌صورت PNG"},
+    {"Save analytics dashboard as PNG", "ذخیرهٔ داشبورد تحلیلی به‌صورت PNG"},
+    {"Save all three reports as one PDF", "ذخیرهٔ هر سهٔ گزارش در یک PDF"},
+    // clang-format on
 };
 
 const std::unordered_map<std::string, const char *> &map()

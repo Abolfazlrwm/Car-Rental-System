@@ -51,6 +51,34 @@ struct FleetStats
     std::string topEarner;
 };
 
+/// One row of the manager's user directory (v3.15.0).
+struct UserSummary
+{
+    std::string username;
+    std::string role; // Customer | Staff | Manager
+    bool blocked = false;
+    int failedLogins = 0;
+    double balance = 0.0;                   // customers only
+    LoyaltyTier tier = LoyaltyTier::Bronze; // customers only
+    int licenseExpiry = 0;                  // customers only, 0 = not recorded
+};
+
+/// Everything the desk shows after a return (v3.15.0): the priced
+/// invoice plus the loyalty outcome, captured by returnCar().
+struct InvoiceSummary
+{
+    std::string carName;
+    std::string customer;
+    int startDate = 0; // booked window (serial days)
+    int endDate = 0;
+    int returnDate = 0; // actual return day
+    int lateDays = 0;
+    double dailyRate = 0.0;
+    PriceBreakdown quote; // base, rates, discount, penalty, total
+    int pointsEarned = 0;
+    LoyaltyTier tierAfter = LoyaltyTier::Bronze;
+};
+
 /// Result of the driving-license check applied to every new
 /// booking (v3.12.0). Customers without a recorded expiry are
 /// always allowed (NotRecorded) - legacy data keeps booking.
@@ -59,6 +87,33 @@ enum class LicenseState
     NotRecorded,
     Valid,
     ExpiresDuringRental
+};
+
+/**
+ * ============================================================
+ *  LoadReport   (v3.15.0)
+ * ============================================================
+ *  What loadData() had to do to turn the files on disk into a
+ *  consistent state. Before v3.15.0 a single malformed number threw
+ *  std::invalid_argument out of the loader and the program died at
+ *  every start; now rows whose identity is broken are skipped,
+ *  damaged counters fall back to safe defaults, and every decision
+ *  lands here so the console can say so instead of failing silently.
+ *
+ *  Because the next save rewrites the files WITHOUT the skipped
+ *  rows, the loader first copies the untouched originals into
+ *  `preservedCopy` (data/backups/load-repair-<timestamp>/) — nothing
+ *  is ever lost without a copy.
+ * ============================================================
+ */
+struct LoadReport
+{
+    std::size_t rowsSkipped = 0;       // rows that could not be loaded at all
+    std::size_t fieldsRepaired = 0;    // fields replaced by a safe default
+    std::vector<std::string> messages; // "users.csv:7: duplicate username 'ali' - row skipped"
+    std::string preservedCopy;         // where the originals were copied ("" = not needed)
+
+    bool clean() const { return rowsSkipped == 0 && fieldsRepaired == 0; }
 };
 
 /**
@@ -104,10 +159,17 @@ class RentalManager
     /* ---------------- Account management ---------------- */
 
     /// Self-registration is limited to Customer accounts. Returns false
-    /// when the username is taken or the password is too short (< 4).
+    /// when the username is taken or breaks the username rules, or the
+    /// password breaks the password policy (see Validation.h: 8..128
+    /// characters since v3.15.0). `errorOut` says which rule failed.
+    bool registerCustomer(const std::string &username, const std::string &password,
+                          std::string &errorOut);
     bool registerCustomer(const std::string &username, const std::string &password);
 
-    /// Manager-only: create Staff or extra Manager accounts.
+    /// Manager-only: create Staff or extra Manager accounts (same
+    /// username and password rules as self-registration).
+    bool registerStaffAccount(const std::string &username, const std::string &password,
+                              const std::string &role /* Staff | Manager */, std::string &errorOut);
     bool registerStaffAccount(const std::string &username, const std::string &password,
                               const std::string &role /* Staff | Manager */);
 
@@ -120,17 +182,57 @@ class RentalManager
     std::string currentUserRole() const;
     std::string currentUsername() const;
 
-    bool blockUser(const std::string &username);   // returns false if absent
+    /// Manager-only. Refuses an unknown user, the caller's own account
+    /// and the last active Manager (v3.15.0) - either would lock the
+    /// desk out of its own administration. `errorOut` says why.
+    bool blockUser(const std::string &username, std::string &errorOut);
+    bool blockUser(const std::string &username);   // returns false if refused
     bool unblockUser(const std::string &username); // returns false if absent
     bool userExists(const std::string &username) const;
     bool isUserBlocked(const std::string &username) const;
 
+    /// (v3.15.0) The logged-in user changes their own password. The
+    /// current password must verify (a wrong one counts as a failed
+    /// login attempt toward the 3-strike lock), the new one must pass
+    /// the policy and differ from the current. Audited as
+    /// `password.changed`.
+    bool changePassword(const std::string &currentPassword, const std::string &newPassword,
+                        std::string &errorOut);
+
+    /// (v3.15.0) Manager-only (MANAGE_USERS): give ANOTHER account a new
+    /// password and lift its lock - the recovery path for a forgotten
+    /// password, which used to require editing users.csv by hand.
+    /// Audited as `password.reset`.
+    bool resetUserPassword(const std::string &username, const std::string &newPassword,
+                           std::string &errorOut);
+
+    /// (v3.15.0) Offline recovery behind `car_rental --reset-password`:
+    /// same as resetUserPassword but only allowed with NO active
+    /// session - whoever can run the binary on the data folder could
+    /// edit users.csv anyway. Rescues a desk whose last manager is
+    /// locked out. Audited as `password.recovered`.
+    bool recoverAccount(const std::string &username, const std::string &newPassword,
+                        std::string &errorOut);
+
+    /// (v3.15.0) Manager-only (MANAGE_USERS): every account with its
+    /// role, lock state and - for customers - balance, tier and license,
+    /// managers first, then staff, then customers, each username-sorted.
+    std::vector<UserSummary> userDirectory() const;
+
     /* ---------------- Fleet management ---------------- */
 
-    /// Takes ownership of the car. Returns false on duplicate name.
+    /// Takes ownership of the car (it is deleted when refused). Returns
+    /// false on a duplicate name or when the name, brand or daily rate
+    /// break the rules in Validation.h; `errorOut` says why.
+    bool addCar(Car *car, std::string &errorOut);
     bool addCar(Car *car);
 
     Car *searchCar(const std::string &name);
+
+    /// Read-only lookup for const callers such as the REST router,
+    /// which works on a `const RentalManager &` so the network layer
+    /// cannot mutate state even by accident (v3.15.0).
+    const Car *findCar(const std::string &name) const;
     std::vector<Car *> findCarsByBrand(const std::string &brand) const;
 
     /// Cars that can be booked right now (status Available or
@@ -169,6 +271,20 @@ class RentalManager
     bool sendToMaintenance(const std::string &carName);
     bool finishMaintenance(const std::string &carName);
 
+    /// (v3.15.0) Manager-only (MANAGE_FLEET): change a car's daily rate.
+    /// Invoices are priced at return time, so queued and running rentals
+    /// are billed at the new rate. Audited as `car.repriced`.
+    bool updateCarPrice(const std::string &carName, double newRate, std::string &errorOut);
+
+    /// (v3.15.0) Manager-only (MANAGE_FLEET): take a car out of the
+    /// fleet for good. Refused while it is rented or still has queued
+    /// bookings; waitlisted wishes for it are withdrawn (their count is
+    /// in `withdrawnWishesOut`). Completed rentals stay in the history
+    /// ledger, so monthly reports keep the car's revenue. Audited as
+    /// `car.retired`.
+    bool retireCar(const std::string &carName, std::string &errorOut,
+                   std::size_t &withdrawnWishesOut);
+
     /* ---------------- Customer operations ---------------- */
 
     /// Double-booking-safe reservation for the logged-in customer.
@@ -197,6 +313,14 @@ class RentalManager
     /// (unknown series, nothing left queued, or not the caller's).
     int cancelRecurringSeries(int seriesId, std::string &errorOut);
 
+    /// (v3.15.0) Cancel ONE still-queued booking of the logged-in
+    /// customer (before, only whole recurring series could be
+    /// cancelled, although the reminder screen promised otherwise). The
+    /// booking that is out right now cannot be cancelled. The freed
+    /// window is offered to the waitlist at once. Audited as
+    /// `reservation.cancelled`.
+    bool cancelReservation(int reservationId, std::string &errorOut);
+
     /// All bookings of the logged-in customer across the whole fleet.
     std::vector<Reservation *> myReservations() const;
 
@@ -206,6 +330,14 @@ class RentalManager
     /// right now (delivered, not yet returned) never reminds; its
     /// later series occurrences do. Non-customers hold no pickups.
     std::vector<PickupReminder> upcomingPickups(int horizonDays, int today) const;
+
+    /// (v3.15.0) The front desk's view of the same reminders: every
+    /// queued pickup fleet-wide within `horizonDays` of `today`,
+    /// soonest first (car name breaks ties). The booking that is out
+    /// right now is excluded. Gated by HANDLE_DELIVERIES; the REST
+    /// /pickups endpoint uses it - before, it called the customer-only
+    /// view without a session and always answered an empty list.
+    std::vector<PickupReminder> upcomingPickupsFleet(int horizonDays, int today) const;
 
     /// (v3.2.0) Move one of the logged-in customer's still-queued
     /// bookings to a new window: the booking is lifted out of the
@@ -229,9 +361,15 @@ class RentalManager
     /// zero with the reason in `errorOut`.
     int rescheduleSeries(int seriesId, int newNextStart, int today, std::string &errorOut);
 
-    /// Extend the customer's active rental. Fails when the car is not
-    /// currently rented by them or later bookings would be pushed.
+    /// Extend the customer's active rental by 1..365 days. Fails when
+    /// the car is not currently rented by them, when the extension
+    /// would overlap another customer's booking (v3.15.0: a booking
+    /// months later no longer blocks a one-day extension), or when the
+    /// license would expire first. Audited as `rental.renewed`.
     bool renewRental(const std::string &carName, int extraDays, std::string &errorOut);
+
+    /// Longest single extension renewRental() accepts.
+    static constexpr int MAX_RENEWAL_DAYS = 365;
 
     /// Pay off the logged-in customer's balance. Returns the paid amount
     /// (-1 when the user is not a customer).
@@ -259,7 +397,10 @@ class RentalManager
 
     /// Front-desk action (HANDLE_DELIVERIES permission): book the
     /// best-fitting waitlisted wish of a car right now. Fails when
-    /// no queued wish fits the schedule yet.
+    /// no queued wish fits the schedule yet. `customerOut` names the
+    /// customer who got the booking (v3.15.0 - the console used to
+    /// print whoever held the car's EARLIEST booking instead).
+    bool serveWaitlist(const std::string &carName, std::string &errorOut, std::string &customerOut);
     bool serveWaitlist(const std::string &carName, std::string &errorOut);
 
     /// Customers currently waiting fleet-wide (stats + dashboard).
@@ -287,6 +428,11 @@ class RentalManager
     /// not cross a threshold. Promotions also land in the audit
     /// trail as `loyalty.rankup` entries.          (v2.9.0)
     std::string lastLoyaltyRankUp() const { return lastRankUp_; }
+
+    /// The full invoice of the MOST RECENT processed return (v3.15.0),
+    /// for the staff screen - the desk used to see only "Return
+    /// processed" without the amount it had just charged.
+    const InvoiceSummary &lastInvoice() const { return lastInvoice_; }
 
     /// The discount note of the MOST RECENT processed return:
     /// "27.00 off (3% long rental)", empty when nothing was
@@ -407,8 +553,14 @@ class RentalManager
     /// Append-only trail of privileged actions, permission denials
     /// and login events (oldest first). The facade records the
     /// entries itself — feature code cannot forget to log — and
-    /// the trail round-trips through data/audit_log.csv.
+    /// the trail round-trips through data/audit_log.csv. Raw access
+    /// for the programmatic lane (exports, REST, autosave).
     const AuditLog &auditLog() const { return auditLog_; }
+
+    /// The newest `n` entries for an interactive viewer - gated by
+    /// VIEW_AUDIT_LOG (v3.15.0: the permission existed in the matrix
+    /// but nothing checked it). Empty, and audited, when denied.
+    std::vector<AuditEntry> recentAuditEntries(std::size_t n) const;
 
     /* ---------------- Permissions (v2.5.0) ---------------- */
 
@@ -418,12 +570,22 @@ class RentalManager
 
     /* ---------------- Persistence ---------------- */
 
-    /// Write users.csv / cars.csv / reservations.csv under `dataDir`.
+    /// Write every state file under `dataDir`: users, cars,
+    /// reservations, waitlist, maintenance, audit_log and
+    /// rental_history (.csv). Each file is replaced atomically (temp
+    /// file + rename) and every write is verified, so a crash or a
+    /// full disk can no longer leave a truncated file behind; false —
+    /// with the reason in `errorOut` — when any file failed.
+    bool saveData(const std::string &dataDir, std::string &errorOut) const;
     bool saveData(const std::string &dataDir = "data") const;
 
-    /// Load a previously saved state (users -> cars -> reservations).
-    /// Returns false when the directory does not exist yet.
+    /// Load a previously saved state (users -> cars -> reservations ->
+    /// waitlist -> maintenance). Returns false when users.csv does not
+    /// exist yet. Never throws on malformed content: see LoadReport.
     bool loadData(const std::string &dataDir = "data");
+
+    /// What the most recent loadData() skipped or repaired.
+    const LoadReport &lastLoadReport() const { return loadReport_; }
 
     /// One-time demo fleet + accounts so a fresh clone is instantly usable.
     void seedDemoData();
@@ -457,6 +619,12 @@ class RentalManager
     // manager's monthly report; round-trips through
     // data/rental_history.csv.
     RentalHistory history_;
+
+    // Outcome of the most recent loadData() (v3.15.0).
+    LoadReport loadReport_;
+
+    // Invoice of the most recent processed return (v3.15.0).
+    InvoiceSummary lastInvoice_;
 
     // ---- internal helpers ----
     Customer *asCustomer() const; // logged-in user as Customer (or null)
@@ -493,6 +661,31 @@ class RentalManager
 
     // Classic polynomial rolling hash (base 31) used for username indexing.
     static std::size_t stringHash(const std::string &key);
+
+    /// Managers whose accounts are not blocked.
+    std::size_t activeManagerCount() const;
+
+    /// Shared tail of resetUserPassword() / recoverAccount().
+    bool setNewPassword(User *user, const std::string &newPassword, const std::string &action,
+                        const std::string &note, std::string &errorOut);
+
+    /// After bookings were removed from a car: Available / Reserved
+    /// follow the queue again (a car that is out stays Rented).
+    static void refreshAfterRemoval(Car *car);
+
+    /* ---- persistence helpers (v3.15.0) ---- */
+    void loadUsers(const std::string &path);
+    void loadCars(const std::string &path);
+    void loadReservations(const std::string &path);
+    void loadWaitlist(const std::string &path);
+    void loadMaintenance(const std::string &path);
+    void reconcileCarStatuses();
+    void noteLoadProblem(const std::string &file, std::size_t line, const std::string &what,
+                         bool rowSkipped);
 };
+
+/// The state files under data/, in save order. Shared by saveData(),
+/// the backup command and the browser build's storage mirror.
+extern const char *const kStateFiles[7];
 
 #endif // RENTAL_MANAGER_H

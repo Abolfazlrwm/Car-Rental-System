@@ -31,17 +31,23 @@
 #define NOMINMAX // windows.h min/max macros break std::max/std::min below
 #include <windows.h>
 #define IS_TTY _isatty(_fileno(stdout))
+#define IS_STDIN_TTY _isatty(_fileno(stdin))
 #else
+#include <csignal>
+#include <termios.h>
 #include <unistd.h>
 #define IS_TTY isatty(STDOUT_FILENO)
+#define IS_STDIN_TTY isatty(STDIN_FILENO)
 #endif
 
 #include "manager_system/Analytics.h"
 #include "manager_system/Cli.h"
+#include "manager_system/Csv.h"
 #include "manager_system/Date.h"
 #include "manager_system/I18n.h"
 #include "manager_system/JsonExport.h"
 #include "manager_system/Loyalty.h"
+#include "manager_system/Menus.h"
 #include "manager_system/MonthlyReport.h"
 #include "manager_system/Pdf.h"
 #include "manager_system/Png.h"
@@ -51,7 +57,7 @@
 #include "manager_system/RestServer.h"
 
 /* Program version, reported by --version / --help. */
-static const char *APP_VERSION = "3.14.0";
+static const char *APP_VERSION = "3.15.0";
 
 /* ============================================================
  *  Terminal colors (no-ops when stdout is piped)
@@ -126,6 +132,13 @@ struct DemoStep
 };
 
 static bool g_demoOn = false; /// --demo was requested
+
+/// (v3.15.0) Set once standard input is exhausted (EOF, closed pipe,
+/// hung-up terminal). Before this flag, EOF made readMenuChoice answer
+/// the LAST menu option forever: a closed stdin spun the customer menu
+/// ~75,000 times a second and made the manager menu write a new backup
+/// directory every second until the disk filled up.
+static bool g_inputClosed = false;
 static std::vector<DemoStep> g_demoScript;
 static std::size_t g_demoCursor = 0;
 
@@ -375,9 +388,9 @@ EM_JS(int, web_store_count, (), {
 
 // clang-format on
 
-/// The six state files, mirrored into browser storage.
-static const char *const kWebStoreFiles[] = {"users.csv",    "cars.csv",      "reservations.csv",
-                                             "waitlist.csv", "audit_log.csv", "rental_history.csv"};
+/// The state files, mirrored into browser storage - the same list
+/// saveData() writes (v3.15.0: shared, so maintenance.csv is included).
+static const auto &kWebStoreFiles = kStateFiles;
 
 /// Mirror data/*.csv into localStorage after every successful save.
 static void webStoreSync()
@@ -442,7 +455,8 @@ static bool readLine(const std::string &prompt, std::string &out)
     return true;
 }
 #else
-/// Read one line; returns false on EOF (input exhausted).
+/// Read one line; returns false on EOF (input exhausted) and raises
+/// g_inputClosed so the menu loop ends the session instead of spinning.
 static bool readLine(const std::string &prompt, std::string &out)
 {
     if (demoNext(prompt, out))
@@ -450,7 +464,10 @@ static bool readLine(const std::string &prompt, std::string &out)
     std::cout << prompt;
     std::cout.flush();
     if (!std::getline(std::cin, out))
+    {
+        g_inputClosed = true;
         return false; // EOF -> caller exits gracefully
+    }
     while (!out.empty() && (out.back() == '\r' || out.back() == ' '))
         out.pop_back();
     return true;
@@ -534,6 +551,103 @@ static bool readDate(const std::string &prompt, int &serialOut)
     return false;
 }
 
+/// Menu choice in [minChoice, maxChoice], re-asking on bad input.
+/// Returns kInputClosed on EOF — never a real option, so a closed
+/// input can no longer trigger whatever happens to be listed last.
+static const int kInputClosed = -1;
+
+/* ------------------------------------------------------------
+ *  Hidden password entry (v3.15.0): the front desk is a shared
+ *  screen, and every password used to be echoed in plain text.
+ *  When stdin is a terminal, echo is switched off for the prompt
+ *  and restored on every path - including Ctrl-C on POSIX, where a
+ *  dying process would otherwise leave the shell without echo.
+ *  Pipes, the guided demo and the browser build read normally.
+ * ------------------------------------------------------------ */
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+static termios g_savedTermios;
+static volatile std::sig_atomic_t g_echoDisabled = 0;
+
+extern "C" void restoreEchoAndRaise(int sig)
+{
+    if (g_echoDisabled)
+        tcsetattr(STDIN_FILENO, TCSANOW, &g_savedTermios); // async-signal-safe
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+#endif
+
+class EchoOff
+{
+  public:
+    EchoOff()
+    {
+#if defined(_WIN32)
+        handle_ = GetStdHandle(STD_INPUT_HANDLE);
+        if (GetConsoleMode(handle_, &mode_) &&
+            SetConsoleMode(handle_, mode_ & ~static_cast<DWORD>(ENABLE_ECHO_INPUT)))
+            active_ = true;
+#elif !defined(__EMSCRIPTEN__)
+        if (tcgetattr(STDIN_FILENO, &g_savedTermios) == 0)
+        {
+            termios quiet = g_savedTermios;
+            quiet.c_lflag &= static_cast<tcflag_t>(~ECHO);
+            quiet.c_lflag |= ECHONL; // the Enter key still moves to a new line
+            previousInt_ = std::signal(SIGINT, restoreEchoAndRaise);
+            previousTerm_ = std::signal(SIGTERM, restoreEchoAndRaise);
+            g_echoDisabled = 1;
+            if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) == 0)
+                active_ = true;
+            else
+                g_echoDisabled = 0;
+        }
+#endif
+    }
+    ~EchoOff()
+    {
+#if defined(_WIN32)
+        if (active_)
+        {
+            SetConsoleMode(handle_, mode_);
+            std::cout << "\n"; // the console echoed no newline
+        }
+#elif !defined(__EMSCRIPTEN__)
+        if (active_)
+            tcsetattr(STDIN_FILENO, TCSANOW, &g_savedTermios);
+        g_echoDisabled = 0;
+        if (previousInt_ != SIG_ERR)
+            std::signal(SIGINT, previousInt_);
+        if (previousTerm_ != SIG_ERR)
+            std::signal(SIGTERM, previousTerm_);
+#endif
+    }
+    EchoOff(const EchoOff &) = delete;
+    EchoOff &operator=(const EchoOff &) = delete;
+
+  private:
+    bool active_ = false;
+#if defined(_WIN32)
+    HANDLE handle_ = nullptr;
+    DWORD mode_ = 0;
+#elif !defined(__EMSCRIPTEN__)
+    void (*previousInt_)(int) = SIG_ERR;
+    void (*previousTerm_)(int) = SIG_ERR;
+#endif
+};
+
+/// Read a password: hidden on an interactive terminal, plain otherwise.
+static bool readPassword(const std::string &prompt, std::string &out)
+{
+#ifndef __EMSCRIPTEN__
+    if (!g_demoOn && IS_STDIN_TTY)
+    {
+        EchoOff hidden;
+        return readToken(prompt, out);
+    }
+#endif
+    return readToken(prompt, out);
+}
+
 static int readMenuChoice(const std::string &prompt, int minChoice, int maxChoice)
 {
     int choice;
@@ -544,7 +658,7 @@ static int readMenuChoice(const std::string &prompt, int minChoice, int maxChoic
         std::cout << red(L("  Choice must be between ")) << minChoice << L(" and ") << maxChoice
                   << ".\n";
     }
-    return maxChoice; // EOF -> last option (usually "exit/logout")
+    return kInputClosed;
 }
 
 /* ============================================================
@@ -590,6 +704,25 @@ static void printCarRow(const Car *car)
               << std::right << std::setw(10) << price.str() << "  " << std::left << std::setw(12)
               << status << std::right << std::setw(4) << car->reservationCount() << std::setw(2)
               << L(" booking(s)") << "\n";
+}
+
+/// Print a menu (v3.15.0): one translated heading per group, then each
+/// option with its stable number and its own translated label.
+template <std::size_t N>
+static void printMenu(const menus::Item (&items)[N])
+{
+    const char *group = nullptr;
+    for (const menus::Item &item : items)
+    {
+        if (!group || std::strcmp(group, item.group) != 0)
+        {
+            group = item.group;
+            std::cout << "  " << bold(L(group)) << "\n";
+        }
+        char number[16];
+        std::snprintf(number, sizeof number, "%4d. ", item.number);
+        std::cout << "  " << number << L(item.label) << "\n";
+    }
 }
 
 static void printFleet(RentalManager &system, bool sorted)
@@ -644,7 +777,7 @@ static void printPickupReminders(const RentalManager &system)
             std::cout << yellow(L("  [series #") + std::to_string(p.seriesId) + "]");
         std::cout << "\n";
     }
-    std::cout << yellow(L("  Review or cancel them in My reservations.\n"));
+    std::cout << yellow(L("  Move one with option 13, cancel one with option 14.\n"));
 }
 
 static void printReservations(const std::vector<Reservation *> &list)
@@ -686,6 +819,90 @@ static void printWaitlist(const std::vector<WaitlistEntry *> &list)
     std::cout << yellow(L("  We auto-book you the moment a wished range frees up.\n"));
 }
 
+/// Format money values with exactly 2 decimals.
+static std::string money(double amount)
+{
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2) << amount;
+    return oss.str();
+}
+
+/* ============================================================
+ *  Account screens shared by every role (v3.15.0)
+ * ============================================================ */
+static void changeOwnPasswordScreen(RentalManager &system)
+{
+    std::cout << bold(cyan(L("\n--- CHANGE MY PASSWORD ---\n")));
+    std::string current, next, repeat;
+    if (!readPassword(L("  Current password: "), current))
+        return;
+    if (!readPassword(L("  New password (min 8 chars): "), next))
+        return;
+    if (!readPassword(L("  Repeat the new password: "), repeat))
+        return;
+    if (next != repeat)
+    {
+        std::cout << red(L("  The two new passwords differ - nothing changed.\n"));
+        return;
+    }
+    std::string error;
+    if (system.changePassword(current, next, error))
+        std::cout << green(L("  Password changed.\n"));
+    else
+        std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
+}
+
+/// Everything the desk should see right after processing a return.
+static void printInvoice(const InvoiceSummary &inv)
+{
+    const int days = inv.endDate - inv.startDate + 1;
+    std::cout << bold(L("\n  INVOICE | ") + inv.carName + " | " + inv.customer) << "\n";
+    std::cout << L("  Rental    ") << Date::toISO(inv.startDate) << " -> "
+              << Date::toISO(inv.endDate) << " (" << days << L(" day(s) x ") << money(inv.dailyRate)
+              << ")  " << money(inv.quote.base) << "\n";
+    if (inv.quote.discount > 0.0)
+    {
+        std::ostringstream rates;
+        if (inv.quote.durationRate > 0.0)
+            rates << static_cast<int>(inv.quote.durationRate * 100.0 + 0.5) << L("% long rental");
+        if (inv.quote.tierRate > 0.0)
+            rates << (inv.quote.durationRate > 0.0 ? ", " : "")
+                  << static_cast<int>(inv.quote.tierRate * 100.0 + 0.5) << "% "
+                  << L(toString(inv.quote.tier));
+        std::cout << L("  Discount  ") << rates.str() << "  -" << money(inv.quote.discount) << "\n";
+    }
+    if (inv.lateDays > 0)
+        std::cout << L("  Late fee  ") << inv.lateDays << L(" day(s) late, returned ")
+                  << Date::toISO(inv.returnDate) << "  " << money(inv.quote.penalty) << "\n";
+    std::cout << bold(L("  TOTAL     ") + money(inv.quote.total))
+              << L("  (added to the customer's bill)\n");
+    if (inv.pointsEarned > 0)
+        std::cout << L("  Loyalty   +") << inv.pointsEarned << L(" points, rank now ")
+                  << L(toString(inv.tierAfter)) << "\n";
+}
+
+/// The manager's account overview.
+static void printUserDirectory(const std::vector<UserSummary> &rows)
+{
+    std::cout << bold(L("\n  USER DIRECTORY (") + std::to_string(rows.size()) + L(" accounts)\n"));
+    std::ostringstream head;
+    head << "  " << std::left << std::setw(18) << L("USERNAME") << std::setw(10) << L("ROLE")
+         << std::setw(9) << L("STATUS") << std::right << std::setw(10) << L("BALANCE") << "  "
+         << std::left << std::setw(10) << L("TIER") << L("LICENSE");
+    std::cout << bold(head.str()) << "\n  " << std::string(70, '-') << "\n";
+    for (const UserSummary &u : rows)
+    {
+        std::ostringstream row;
+        row << "  " << std::left << std::setw(18) << u.username << std::setw(10)
+            << L(u.role.c_str()) << std::setw(9) << (u.blocked ? L("LOCKED") : L("active"));
+        if (u.role == "Customer")
+            row << std::right << std::setw(10) << money(u.balance) << "  " << std::left
+                << std::setw(10) << L(toString(u.tier))
+                << (u.licenseExpiry > 0 ? Date::toISO(u.licenseExpiry) : std::string("-"));
+        std::cout << (u.blocked ? red(row.str()) : row.str()) << "\n";
+    }
+}
+
 /* ============================================================
  *  Screens: authentication
  * ============================================================ */
@@ -693,18 +910,18 @@ static void printWaitlist(const std::vector<WaitlistEntry *> &list)
 static void registerScreen(RentalManager &system)
 {
     std::cout << bold(cyan(L("\n--- Customer Registration ---\n")));
+    std::cout << L("  Usernames: letters, digits, '.', '_' or '-' (up to 32).\n");
     std::string username, password;
     if (!readToken(L("  Username: "), username))
         return;
-    if (!readToken(L("  Password (min 4 chars): "), password))
+    if (!readPassword(L("  Password (min 8 chars): "), password))
         return;
 
-    if (system.registerCustomer(username, password))
+    std::string error;
+    if (system.registerCustomer(username, password, error))
         std::cout << green(L("  Account created. You can log in now.\n"));
-    else if (system.userExists(username))
-        std::cout << red(L("  Username already taken.\n"));
     else
-        std::cout << red(L("  Password must be at least 4 characters.\n"));
+        std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
 }
 
 static void loginScreen(RentalManager &system)
@@ -713,7 +930,7 @@ static void loginScreen(RentalManager &system)
     std::string username, password;
     if (!readToken(L("  Username: "), username))
         return;
-    if (!readToken(L("  Password: "), password))
+    if (!readPassword(L("  Password: "), password))
         return;
 
     if (system.login(username, password))
@@ -725,25 +942,17 @@ static void loginScreen(RentalManager &system)
         // no pickups, so the screen stays quiet for staff.
         printPickupReminders(system);
     }
-    else if (system.userExists(username) && system.isUserBlocked(username))
-        std::cout << red(L("  This account is blocked. Contact the manager.\n"));
-    else if (system.userExists(username))
-        std::cout << red(L("  Wrong password. 3 failed attempts block the account!\n"));
     else
-        std::cout << red(L("  No such user.\n"));
+        // (v3.15.0) One message for every failure: telling "no such user"
+        // apart from "wrong password" let anyone at the desk enumerate
+        // the accounts. The audit trail keeps the precise reason.
+        std::cout << red(L("  Login failed: wrong username or password, or the account is\n"
+                           "  locked (3 failed attempts lock it - ask a manager).\n"));
 }
 
 /* ============================================================
  *  Screens: customer
  * ============================================================ */
-
-/// Format money values with exactly 2 decimals.
-static std::string money(double amount)
-{
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(2) << amount;
-    return oss.str();
-}
 
 /// (v3.0.0) The booking-time money preview: base, discount from
 /// duration + the customer's CURRENT rank, and the estimated
@@ -802,15 +1011,9 @@ static void customerMenu(RentalManager &system, bool &running)
     std::cout << bold(cyan(L("\n===== CUSTOMER MENU | ") + system.currentUsername() +
                            L(" | balance due: ") + money(system.currentCustomerBalance()) +
                            " =====\n"));
-    std::cout << L(
-        "  1. View fleet\n  2. Search car by name\n  3. My reservations\n  4. Make a reservation\n "
-        " 5. Find cars free for a date range\n  6. Join a waitlist\n  7. My waitlist (leave)\n  8. "
-        "Renew a rental\n  9. Pay my bill\n 10. My loyalty card\n 11. Redeem points on my bill\n "
-        "12. Logout\n 13. Change a booking (move dates)\n")
+    printMenu(menus::kCustomer);
 
-        ;
-
-    switch (readMenuChoice(L("  Choice: "), 1, 13))
+    switch (readMenuChoice(L("  Choice: "), 1, menus::maxNumber(menus::kCustomer)))
     {
     case 1:
         printFleet(system, false);
@@ -883,6 +1086,12 @@ static void customerMenu(RentalManager &system, bool &running)
             return;
         if (!readDate(L("  End date   (YYYY-MM-DD): "), end))
             return;
+        if (start < Date::todaySerial())
+        {
+            // (v3.15.0) The desk cannot hand out a car in the past.
+            std::cout << red(L("  The pickup date has already passed - choose today or later.\n"));
+            break;
+        }
 
         // (v3.0.0) Optional recurrence: a series books the same car
         // and duration again one plan step later, as many times as
@@ -986,6 +1195,11 @@ static void customerMenu(RentalManager &system, bool &running)
             return;
         if (!readDate(L("  Desired end   (YYYY-MM-DD): "), end))
             return;
+        if (start < Date::todaySerial())
+        {
+            std::cout << red(L("  The pickup date has already passed - choose today or later.\n"));
+            break;
+        }
         if (system.joinWaitlist(name, start, end, error))
             std::cout << green(L("  You are on the waitlist for \"") + name +
                                L("\". We book you automatically when it frees up.\n"));
@@ -1148,6 +1362,32 @@ static void customerMenu(RentalManager &system, bool &running)
             std::cout << red(L("  Choose 1 (single booking) or 2 (series).\n"));
         break;
     }
+    case 14:
+    {
+        // (v3.15.0) Cancel ONE booking - before, only whole series could go.
+        const std::vector<Reservation *> mine = system.myReservations();
+        printReservations(mine);
+        if (mine.empty())
+            break;
+        std::string idText;
+        if (!readLine(L("  Booking #id to cancel (empty = keep all): "), idText) || idText.empty())
+            break;
+        int id = 0;
+        if (!csv::parseInt(idText, id))
+        {
+            std::cout << red(L("  Not a booking id.\n"));
+            break;
+        }
+        std::string error;
+        if (system.cancelReservation(id, error))
+            std::cout << green(L("  Booking #") + std::to_string(id) + L(" cancelled.\n"));
+        else
+            std::cout << red("  " + error + "\n");
+        break;
+    }
+    case 15:
+        changeOwnPasswordScreen(system);
+        break;
     default:
         break;
     }
@@ -1161,14 +1401,9 @@ static void customerMenu(RentalManager &system, bool &running)
 static void staffMenu(RentalManager &system, bool &running)
 {
     std::cout << bold(cyan(L("\n===== STAFF MENU | ") + system.currentUsername() + " =====\n"));
-    std::cout << L(
-        "  1. View fleet\n  2. Search car by name\n  3. Deliver car to customer\n  4. Process car "
-        "return (with penalty)\n  5. Send car to maintenance\n  6. Finish maintenance\n  7. Show "
-        "maintenance history\n  8. Serve waitlist now\n  9. Logout\n")
+    printMenu(menus::kStaff);
 
-        ;
-
-    switch (readMenuChoice(L("  Choice: "), 1, 9))
+    switch (readMenuChoice(L("  Choice: "), 1, menus::maxNumber(menus::kStaff)))
     {
     case 1:
         printFleet(system, false);
@@ -1210,10 +1445,8 @@ static void staffMenu(RentalManager &system, bool &running)
         if (system.returnCar(name, day, error))
         {
             std::cout << green(L("  Return processed and invoiced.\n"));
-            // (v3.0.0) The discount the return earned, if any.
-            const std::string discount = system.lastDiscountNote();
-            if (!discount.empty())
-                std::cout << green(L("  Discount applied: ") + discount + "\n");
+            // (v3.15.0) Show the desk what it just charged.
+            printInvoice(system.lastInvoice());
             // (v2.9.0) A threshold crossed on this return is worth
             // announcing at the desk.
             const std::string rankUp = system.lastLoyaltyRankUp();
@@ -1283,17 +1516,16 @@ static void staffMenu(RentalManager &system, bool &running)
         std::string name, error;
         if (!readToken(L("  Car name: "), name))
             return;
-        if (system.serveWaitlist(name, error))
-        {
-            Car *car = system.searchCar(name);
-            const Reservation *r = car ? car->currentReservation() : nullptr;
-            std::string who = r ? r->customer()->username() : "?";
+        std::string who;
+        if (system.serveWaitlist(name, error, who))
             std::cout << green(L("  Booked ") + who + L(" from the waitlist.\n"));
-        }
         else
             std::cout << red(L("  Serve failed: ") + error + "\n");
         break;
     }
+    case 10:
+        changeOwnPasswordScreen(system);
+        break;
     case 9:
         system.logout();
         std::cout << yellow(L("  Logged out.\n"));
@@ -1302,6 +1534,64 @@ static void staffMenu(RentalManager &system, bool &running)
         break;
     }
     (void)running;
+}
+
+/* ============================================================
+ *  Saving the session (v3.15.0)
+ * ============================================================
+ *  Every facade mutation writes an audit entry, so the size of the
+ *  audit trail doubles as a change journal: when it moved since the
+ *  last save, there is something to persist. The menu loop saves
+ *  after every such action (autosave), and the exit paths refuse to
+ *  discard unsaved work silently. The guided demo never writes.
+ * ============================================================ */
+static std::size_t g_savedRevision = 0; /// audit size at the last good save
+static bool g_saveFailedNotified = false;
+
+/// Persist the whole state atomically. Prints the reason on failure
+/// (once per failure streak when `quiet`), returns success.
+static bool saveSession(RentalManager &system, bool quiet)
+{
+    if (g_demoOn)
+        return true;
+    std::string error;
+    if (!system.saveData("data", error))
+    {
+        if (!quiet || !g_saveFailedNotified)
+            std::cout << red(L("  Could not save data: ") + error + "\n");
+        g_saveFailedNotified = true;
+        return false;
+    }
+#ifdef __EMSCRIPTEN__
+    webStoreSync();
+#endif
+    g_savedRevision = system.auditLog().size();
+    if (g_saveFailedNotified)
+        std::cout << green(L("  Data saved again - the earlier problem is resolved.\n"));
+    g_saveFailedNotified = false;
+    return true;
+}
+
+/// Autosave hook for the menu loop: saves only when something changed.
+static void autosave(RentalManager &system)
+{
+    if (!g_demoOn && system.auditLog().size() != g_savedRevision)
+        saveSession(system, /*quiet=*/true);
+}
+
+/// Exit confirmation: true when it is safe to quit — the state is saved,
+/// or the user explicitly accepts losing what could not be saved.
+static bool confirmExit(RentalManager &system)
+{
+    if (g_demoOn || saveSession(system, /*quiet=*/false))
+        return true;
+    std::string answer;
+    if (readLine(L("  Exit anyway and LOSE the unsaved changes? (y/N): "), answer) &&
+        (answer == "y" || answer == "Y"))
+        return true;
+    std::cout << yellow(L("  Staying in the program - free up disk space or fix the folder\n"
+                          "  permissions, then save again (manager option 14).\n"));
+    return false;
 }
 
 /* ============================================================
@@ -1428,7 +1718,7 @@ static void renderDashboard(const RentalManager &system)
  * ============================================================ */
 static void printAuditLog(const RentalManager &system)
 {
-    const std::vector<AuditEntry> tail = system.auditLog().recent(15);
+    const std::vector<AuditEntry> tail = system.recentAuditEntries(15);
     if (tail.empty())
     {
         std::cout << yellow(L("  The audit trail is empty.\n"));
@@ -1563,21 +1853,9 @@ static void renderMonthlyReport(const MonthlyReport &r)
 static void managerMenu(RentalManager &system, bool &running)
 {
     std::cout << bold(cyan(L("\n===== MANAGER MENU | ") + system.currentUsername() + " =====\n"));
-    std::cout << L(
-        "  1. Add car\n  2. View fleet (insertion order)\n  3. View fleet (sorted by name - AVL "
-        "index)\n  4. Search fleet by keyword\n  5. Fleet statistics\n  6. Fleet analytics "
-        "dashboard\n  7. Audit log (who did what)\n  8. Loyalty program overview\n  9. Income "
-        "report\n 10. Export CSV & JSON reports\n 11. Block user\n 12. Unblock user\n 13. Create "
-        "staff account\n 14. Save data to disk\n 15. Save & logout\n 16. Exit program\n 17. "
-        "Monthly report (revenue & bookings)\n 18. Save monthly report as PNG\n"
-        " 19. Save loyalty overview as PNG\n 20. Save analytics dashboard as "
-        "PNG\n 21. Save all three reports as one PDF\n"
-        " 22. Driving licenses (review & record)\n 23. Fleet service (odometer & status)\n"
-        " 24. Back up data files now\n")
+    printMenu(menus::kManager);
 
-        ;
-
-    switch (readMenuChoice(L("  Choice: "), 1, 24))
+    switch (readMenuChoice(L("  Choice: "), 1, menus::maxNumber(menus::kManager)))
     {
     case 1:
     {
@@ -1589,10 +1867,11 @@ static void managerMenu(RentalManager &system, bool &running)
             return;
         if (!readDouble(L("  Price per day: "), price))
             return;
-        if (system.addCar(new Car(name, brand, price)))
+        std::string error;
+        if (system.addCar(new Car(name, brand, price), error))
             std::cout << green(L("  Car added to the fleet.\n"));
         else
-            std::cout << red(L("  A car with this name already exists.\n"));
+            std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
         break;
     }
     case 2:
@@ -1664,10 +1943,11 @@ static void managerMenu(RentalManager &system, bool &running)
         std::string user;
         if (!readToken(L("  Username to block: "), user))
             return;
-        if (system.blockUser(user))
+        std::string error;
+        if (system.blockUser(user, error))
             std::cout << yellow(L("  User \"") + user + L("\" blocked.\n"));
         else
-            std::cout << red(L("  No such user.\n"));
+            std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
         break;
     }
     case 12:
@@ -1686,51 +1966,42 @@ static void managerMenu(RentalManager &system, bool &running)
         std::string user, pass, role;
         if (!readToken(L("  New username: "), user))
             return;
-        if (!readToken(L("  Password (min 4 chars): "), pass))
+        if (!readPassword(L("  Password (min 8 chars): "), pass))
             return;
         if (!readToken(L("  Role (Staff / Manager): "), role))
             return;
-        if (system.registerStaffAccount(user, pass, role))
+        std::string error;
+        if (system.registerStaffAccount(user, pass, role, error))
             std::cout << green(std::string("  ") + L(role.c_str()) + L(" account created.\n"));
         else
-            std::cout << red(L("  Failed: check username is new, password >= 4 chars, role is "
-                               "Staff or Manager.\n"));
+            std::cout << red(std::string(L("  Failed: ")) + L(error.c_str()) + "\n");
         break;
     }
     case 14:
         if (g_demoOn)
             std::cout << yellow(L("  Guided demo: the fleet lives in memory — nothing to save.\n"));
-        else
-        {
-            const bool saved = system.saveData();
-#ifdef __EMSCRIPTEN__
-            if (saved)
-                webStoreSync();
-#endif
-            std::cout << (saved ? green(L("  Data saved to ./data\n"))
-                                : red(L("  Could not write data files.\n")));
-        }
+        else if (saveSession(system, /*quiet=*/false))
+            std::cout << green(L("  Data saved to ./data\n"));
         break;
     case 15:
-        if (!g_demoOn)
-        {
-            system.saveData();
-#ifdef __EMSCRIPTEN__
-            webStoreSync();
-#endif
-        }
+    {
+        // The session ends either way (an unattended manager session is
+        // the bigger risk); unsaved data stays in memory and is saved
+        // again by the next action or at exit.
+        const bool saved = saveSession(system, /*quiet=*/false);
         system.logout();
-        std::cout << (g_demoOn ? yellow(L("  Demo fleet kept in memory. Logged out.\n"))
-                               : yellow(L("  Data saved. Logged out.\n")));
+        if (g_demoOn)
+            std::cout << yellow(L("  Demo fleet kept in memory. Logged out.\n"));
+        else if (saved)
+            std::cout << yellow(L("  Data saved. Logged out.\n"));
+        else
+            std::cout << yellow(L("  Logged out - the data is NOT saved yet; it is retried\n"
+                                  "  on the next action and at exit.\n"));
         break;
+    }
     case 16:
-        if (!g_demoOn)
-        {
-            system.saveData();
-#ifdef __EMSCRIPTEN__
-            webStoreSync();
-#endif
-        }
+        if (!confirmExit(system))
+            break;
         std::cout << (g_demoOn ? yellow(L("  Demo fleet kept in memory. Goodbye!\n"))
                                : yellow(L("  Data saved. Goodbye!\n")));
         running = false;
@@ -1743,6 +2014,8 @@ static void managerMenu(RentalManager &system, bool &running)
         if (!readInt(L("  Year (e.g. 2026): "), year))
             return;
         const int month = readMenuChoice(L("  Month (1-12): "), 1, 12);
+        if (month == kInputClosed)
+            return;
 
         const MonthlyReport r = system.monthlyReport(year, month);
         renderMonthlyReport(r);
@@ -1771,6 +2044,8 @@ static void managerMenu(RentalManager &system, bool &running)
         if (!readInt(L("  Year (e.g. 2026): "), year))
             return;
         const int month = readMenuChoice(L("  Month (1-12): "), 1, 12);
+        if (month == kInputClosed)
+            return;
         const MonthlyReport r = system.monthlyReport(year, month);
         const std::string path = "reports/monthly_" + r.month + ".png";
         std::string error;
@@ -1827,6 +2102,8 @@ static void managerMenu(RentalManager &system, bool &running)
         if (!readInt(L("  Year (e.g. 2026): "), year))
             return;
         const int month = readMenuChoice(L("  Month (1-12): "), 1, 12);
+        if (month == kInputClosed)
+            return;
         const MonthlyReport r = system.monthlyReport(year, month);
         const std::string path = "reports/all_reports_" + r.month + ".pdf";
         std::string error;
@@ -1875,7 +2152,7 @@ static void managerMenu(RentalManager &system, bool &running)
         }
         std::string error;
         if (!system.setCustomerLicenseExpiry(username, expirySerial, error))
-            std::cout << red(L("  ") + error + "\n");
+            std::cout << red("  " + error + "\n");
         else
             std::cout << green(L("  License expiry recorded for ") + username + "\n");
         break;
@@ -1909,7 +2186,7 @@ static void managerMenu(RentalManager &system, bool &running)
             serviced = (yn == "y" || yn == "Y" || yn == "yes");
         std::string error;
         if (!system.recordOdometer(name, km, serviced, error))
-            std::cout << red(L("  ") + error + "\n");
+            std::cout << red("  " + error + "\n");
         else
             std::cout << green(serviced ? L("  Service recorded.\n") : L("  Odometer updated.\n"));
         break;
@@ -1926,7 +2203,87 @@ static void managerMenu(RentalManager &system, bool &running)
         if (system.backupDataFiles("data", dir, error))
             std::cout << green(L("  Backup written to ") + dir + "\n");
         else
-            std::cout << red(L("  ") + error + "\n");
+            std::cout << red("  " + error + "\n");
+        break;
+    }
+    case 25:
+        changeOwnPasswordScreen(system);
+        break;
+    case 26:
+    {
+        // (v3.15.0) The forgotten-password path - used to mean editing
+        // users.csv by hand.
+        std::string user, next, repeat;
+        if (!readToken(L("  Username: "), user))
+            return;
+        if (!readPassword(L("  New password (min 8 chars): "), next))
+            return;
+        if (!readPassword(L("  Repeat the new password: "), repeat))
+            return;
+        if (next != repeat)
+        {
+            std::cout << red(L("  The two new passwords differ - nothing changed.\n"));
+            break;
+        }
+        std::string error;
+        if (system.resetUserPassword(user, next, error))
+            std::cout << green(L("  Password of \"") + user +
+                               L("\" reset; the account is unlocked.\n"));
+        else
+            std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
+        break;
+    }
+    case 27:
+        printUserDirectory(system.userDirectory());
+        break;
+    case 28:
+    {
+        std::string name;
+        if (!readToken(L("  Car name: "), name))
+            return;
+        const Car *car = system.findCar(name);
+        if (!car)
+        {
+            std::cout << red(L("  No car named \"") + name + "\".\n");
+            break;
+        }
+        std::cout << L("  Current daily rate: ") << money(car->pricePerDay()) << "\n";
+        double rate = 0.0;
+        if (!readDouble(L("  New daily rate: "), rate))
+            return;
+        std::string error;
+        if (system.updateCarPrice(name, rate, error))
+            std::cout << green(L("  Daily rate updated - returns are invoiced at the new rate.\n"));
+        else
+            std::cout << red(std::string("  ") + L(error.c_str()) + "\n");
+        break;
+    }
+    case 29:
+    {
+        std::string name, confirm;
+        if (!readToken(L("  Car to retire: "), name))
+            return;
+        if (!system.findCar(name))
+        {
+            std::cout << red(L("  No car named \"") + name + "\".\n");
+            break;
+        }
+        if (!readLine(L("  Type the car name again to confirm: "), confirm) || confirm != name)
+        {
+            std::cout << yellow(L("  Not confirmed - the car stays in the fleet.\n"));
+            break;
+        }
+        std::string error;
+        std::size_t withdrawn = 0;
+        if (system.retireCar(name, error, withdrawn))
+        {
+            std::cout << green(L("  \"") + name + L("\" retired from the fleet.\n"));
+            if (withdrawn > 0)
+                std::cout << yellow("  " + std::to_string(withdrawn) +
+                                    L(" waitlist wish(es) for it were withdrawn.\n"));
+        }
+        else
+            std::cout << red("  " + error + "\n");
         break;
     }
     default:
@@ -2013,6 +2370,13 @@ int main(int argc, char *argv[])
                      "                 narrated, no typing (fresh in-memory fleet)\n"
                      "  --serve [port] read-only REST API over the loaded data\n"
                      "                 (default port 8080, binds 127.0.0.1)\n"
+                     "  --bind ADDR    REST listen address (numeric IPv4)\n"
+                     "  --token SECRET require 'Authorization: Bearer SECRET'\n"
+                     "                 (prefer the CRS_API_TOKEN environment\n"
+                     "                 variable: arguments show up in `ps`)\n"
+                     "  --reset-password USER\n"
+                     "                 offline recovery: set a new password\n"
+                     "                 for USER in ./data and unlock it\n"
                      "\n"
                      "Plain output also follows the NO_COLOR environment\n"
                      "variable (no-color.org).\n"
@@ -2040,6 +2404,24 @@ int main(int argc, char *argv[])
     if (!g_demoOn)
         restoredInBrowser = webStoreRestore(system);
 #endif
+    // (v3.15.0) Loading never throws on malformed content any more, but a
+    // last line of defence keeps an unexpected failure (allocation,
+    // file system) from killing the program before the user sees why.
+    bool loaded = false;
+    if (!restoredInBrowser && !g_demoOn)
+    {
+        try
+        {
+            loaded = system.loadData();
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "car_rental: could not load ./data (" << e.what()
+                      << ") - the files are left untouched; fix or move them and restart.\n";
+            return 1;
+        }
+    }
+
     if (restoredInBrowser)
         std::cout << green(L("  Restored the previous session from browser storage.\n"));
     else if (g_demoOn)
@@ -2049,8 +2431,26 @@ int main(int argc, char *argv[])
         system.seedDemoData();
         std::cout << yellow(L("  Guided demo fleet: fresh, in-memory — ./data is untouched.\n"));
     }
-    else if (system.loadData())
+    else if (loaded)
+    {
         std::cout << green(L("  Loaded saved state from ./data\n"));
+        const LoadReport &report = system.lastLoadReport();
+        if (!report.clean())
+        {
+            std::cout << yellow(L("  Warning: some saved data was damaged - ") +
+                                std::to_string(report.rowsSkipped) + L(" row(s) skipped, ") +
+                                std::to_string(report.fieldsRepaired) +
+                                L(" value(s) reset to safe defaults:\n"));
+            for (std::size_t i = 0; i < report.messages.size() && i < 8; ++i)
+                std::cout << yellow("    " + report.messages[i] + "\n");
+            if (report.messages.size() > 8)
+                std::cout << yellow(L("    ... and ") + std::to_string(report.messages.size() - 8) +
+                                    L(" more.\n"));
+            if (!report.preservedCopy.empty())
+                std::cout << yellow(L("  The original files were preserved in ") +
+                                    report.preservedCopy + "\n");
+        }
+    }
     else
     {
         system.seedDemoData();
@@ -2061,6 +2461,47 @@ int main(int argc, char *argv[])
             std::cout << yellow("  Tip: run with --lang fa for the Persian interface.\n");
     }
 
+    // (v3.15.0) Offline account recovery: --reset-password replaces the
+    // menu loop. Anyone who can run the binary on ./data could edit
+    // users.csv by hand anyway; this does it safely and leaves a trace.
+    if (!opts.resetPasswordUser.empty())
+    {
+        if (g_demoOn || opts.servePort > 0)
+        {
+            std::cerr << "car_rental: --reset-password cannot be combined with --demo or --serve\n";
+            return 1;
+        }
+        if (!loaded)
+        {
+            std::cerr << "car_rental: no saved data in ./data - nothing to reset\n";
+            return 1;
+        }
+        const std::string &who = opts.resetPasswordUser;
+        if (!system.userExists(who))
+        {
+            std::cerr << "car_rental: no account named '" << who << "' in ./data\n";
+            return 1;
+        }
+        std::cout << bold(L("\n  Offline password reset for ") + who + "\n");
+        std::string first, second;
+        if (!readPassword(L("  New password (min 8 chars): "), first) ||
+            !readPassword(L("  Repeat the new password: "), second))
+            return 1;
+        if (first != second)
+        {
+            std::cerr << "car_rental: the two passwords differ - nothing changed\n";
+            return 1;
+        }
+        std::string error;
+        if (!system.recoverAccount(who, first, error) || !system.saveData("data", error))
+        {
+            std::cerr << "car_rental: " << error << "\n";
+            return 1;
+        }
+        std::cout << green(L("  Password set and account unlocked - you can log in now.\n"));
+        return 0;
+    }
+
     // (v3.7.0) Read-only REST API: --serve replaces the menu loop.
     if (opts.servePort > 0)
     {
@@ -2069,15 +2510,35 @@ int main(int argc, char *argv[])
             std::cout << red(L("  --serve and --demo cannot be combined.\n"));
             return 1;
         }
+        // (v3.15.0) The token may come from the environment: a --token
+        // argument is visible to every local user through `ps` and
+        // /proc/<pid>/cmdline, an environment variable is not.
+        std::string apiToken = opts.apiToken;
+        if (apiToken.empty())
+            if (const char *fromEnv = std::getenv("CRS_API_TOKEN"))
+                apiToken = fromEnv;
+        if (apiToken.size() > 512)
+        {
+            std::cerr << "car_rental: CRS_API_TOKEN must be 1..512 bytes\n";
+            return 1;
+        }
+        if (!apiToken.empty() && apiToken.size() < 16)
+            std::cerr << "car_rental: warning: the API token is shorter than 16 characters "
+                         "and easy to guess - use e.g. `openssl rand -hex 32`\n";
         std::string serveError;
         const int serveExit =
-            rest::serve(system, opts.servePort, opts.bindAddress, opts.apiToken, serveError);
+            rest::serve(system, opts.servePort, opts.bindAddress, apiToken, serveError);
         if (serveExit != 0)
             std::cerr << "car_rental: " << serveError << "\n";
         return serveExit == 0 ? 0 : 1;
     }
 
-    while (running)
+    // What is on disk right now: a loaded or restored state is already
+    // saved; a freshly seeded one is written by the first autosave.
+    if (loaded || restoredInBrowser)
+        g_savedRevision = system.auditLog().size();
+
+    while (running && !g_inputClosed)
     {
         if (!system.isLoggedIn())
         {
@@ -2095,6 +2556,8 @@ int main(int argc, char *argv[])
                 loginScreen(system);
                 break;
             case 3:
+                if (!confirmExit(system))
+                    break;
                 running = false;
                 std::cout << cyan(L("  Goodbye!\n"));
                 break;
@@ -2112,13 +2575,22 @@ int main(int argc, char *argv[])
             else
                 managerMenu(system, running);
         }
+        autosave(system); // (v3.15.0) every completed action is on disk
     }
 
-    // Persist everything so the next run continues where we left off.
-    // (--demo never writes: its fleet was in-memory by design.)
-    if (!g_demoOn)
+    if (g_inputClosed)
+        std::cout << yellow(L("\n  Input closed - saving and exiting.\n"));
+
+    // Persist whatever is still unsaved so the next run continues where
+    // we left off. (--demo never writes: its fleet was in-memory by design.)
+    if (!g_demoOn && system.auditLog().size() != g_savedRevision)
     {
-        system.saveData();
+        std::string error;
+        if (!system.saveData("data", error))
+        {
+            std::cerr << "car_rental: could not save data: " << error << "\n";
+            return 1;
+        }
 #ifdef __EMSCRIPTEN__
         webStoreSync();
 #endif

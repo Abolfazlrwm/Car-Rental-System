@@ -51,6 +51,7 @@
 #include "../manager_system/I18n.h"
 #include "../manager_system/JsonExport.h"
 #include "../manager_system/Loyalty.h"
+#include "../manager_system/Menus.h"
 #include "../manager_system/Pdf.h"
 #include "../manager_system/Permissions.h"
 #include "../manager_system/Png.h"
@@ -59,53 +60,9 @@
 #include "../manager_system/RestServer.h"
 #include "../manager_system/SHA256.h"
 #include "../manager_system/User.h"
+#include "TestFramework.h"
 
-/* ============================================================
- *  Mini test framework
- * ============================================================ */
-
-static int g_checks = 0;
-static int g_failures = 0;
-static const char *g_currentSuite = "?";
-
-#define CHECK(cond)                                                                                \
-    do                                                                                             \
-    {                                                                                              \
-        ++g_checks;                                                                                \
-        if (!(cond))                                                                               \
-        {                                                                                          \
-            ++g_failures;                                                                          \
-            std::cout << "  [FAIL] " << g_currentSuite << " line " << __LINE__                     \
-                      << ": CHECK(" #cond ")\n";                                                   \
-        }                                                                                          \
-    } while (0)
-
-#define CHECK_EQ(a, b)                                                                             \
-    do                                                                                             \
-    {                                                                                              \
-        ++g_checks;                                                                                \
-        auto _va = (a);                                                                            \
-        auto _vb = (b);                                                                            \
-        if (!(_va == _vb))                                                                         \
-        {                                                                                          \
-            ++g_failures;                                                                          \
-            std::cout << "  [FAIL] " << g_currentSuite << " line " << __LINE__ << ": " << _va      \
-                      << " != " << _vb << "\n";                                                    \
-        }                                                                                          \
-    } while (0)
-
-static void runSuite(const char *name, const std::function<void()> &fn)
-{
-    int before = g_failures;
-    g_currentSuite = name;
-    fn();
-    std::cout << (g_failures == before ? "  [ ok ] " : "  [FAIL] ") << name << "\n";
-}
-
-static bool approx(double a, double b, double eps = 1e-6)
-{
-    return std::fabs(a - b) < eps;
-}
+/* The CHECK / CHECK_EQ framework lives in tests/TestFramework.h. */
 
 /* ============================================================
  *  SHA-256 (official NIST test vectors)
@@ -148,21 +105,31 @@ static void testSHA256()
 // ============================================================
 static void testPasswordDerivation()
 {
-    // The KAT vectors are pinned at the production count; restore it for
-    // the few derivations here, then hand the fast count back.
-    User::setIterationsForTesting(100000);
-
-    // RFC 2898 PBKDF2-HMAC-SHA256, 100000 iterations, 32-byte key,
-    // independently computed (Python hashlib.pbkdf2_hmac) — pins the
-    // derivation against accidental changes.
-    CHECK_EQ(User::deriveHash("0123456789abcdef", "pass1234"),
+    // RFC 2898 / RFC 8018 PBKDF2-HMAC-SHA256, 32-byte key, independently
+    // computed (Python hashlib.pbkdf2_hmac) — pins the derivation against
+    // accidental changes. (v3.15.0: the primitive is exposed as
+    // pbkdf2Hex; the HMAC was rewritten to precompute its key pads.)
+    CHECK_EQ(User::pbkdf2Hex("0123456789abcdef", "pass1234", 100000),
              std::string("f422a27f1e1098c8fa1877a68e080021547a972d297a1993ba6fbecd0619d8ac"));
-    CHECK_EQ(User::deriveHash("salt", "password"),
+    CHECK_EQ(User::pbkdf2Hex("salt", "password", 100000),
              std::string("0394a2ede332c9a13eb82e9b24631604c31df978b4e2f0fbd2c549944f9d79a5"));
+    // RFC 7914 section 11 vectors (first 32 bytes of the 64-byte output).
+    CHECK_EQ(User::pbkdf2Hex("salt", "passwd", 1),
+             std::string("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"));
+    CHECK_EQ(User::pbkdf2Hex("NaCl", "Password", 80000),
+             std::string("4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"));
+    // A key longer than one SHA-256 block takes the hashed-key HMAC path.
+    CHECK_EQ(User::pbkdf2Hex("NaCl", std::string(100, 'x'), 1000),
+             std::string("78a17750cf7a2cb60802967f2013b5da9bb57cb4112b684a3a4120cf08615e69"));
 
     // The stored digest must not equal SHA256(salt + password) anymore.
     const std::string salt = "0123456789abcdef";
-    CHECK(User::deriveHash(salt, "pass1234") != SHA256::hash(salt + "pass1234"));
+    CHECK(User::pbkdf2Hex(salt, "pass1234", 1000) != SHA256::hash(salt + "pass1234"));
+
+    // (v3.15.0) Self-describing stored form at the current count.
+    const std::string stored = User::deriveHash(salt, "pass1234");
+    CHECK_EQ(stored, "pbkdf2_sha256$" + std::to_string(User::currentIterations()) + "$" +
+                         User::pbkdf2Hex(salt, "pass1234", User::currentIterations()));
 
     // The runtime salt is 16 CSPRNG bytes, hex encoded.
     Customer c("crypto");
@@ -170,9 +137,40 @@ static void testPasswordDerivation()
     CHECK_EQ(c.salt().size(), std::string::size_type(32)); // 16 bytes hex
     for (char ch : c.salt())
         CHECK(std::isdigit(static_cast<unsigned char>(ch)) || (ch >= 'a' && ch <= 'f'));
+    CHECK(c.verifyPassword("whatever"));
+    CHECK(!c.verifyPassword("whatevers"));
+    CHECK(!c.needsRehash());
+    Customer twin("twin");
+    twin.setPassword("whatever");
+    CHECK(twin.salt() != c.salt()); // same password, different salt and digest
+    CHECK(twin.passwordHash() != c.passwordHash());
 
-    // Back to the fast suite count for the login-heavy suites.
-    User::setIterationsForTesting(2000);
+    // Legacy bare digests (v3.4-v3.14) verify at 100,000 iterations and
+    // ask to be re-hashed; tampered or malformed records never verify.
+    Customer legacy("legacy");
+    legacy.restoreCredentials(
+        salt, "f422a27f1e1098c8fa1877a68e080021547a972d297a1993ba6fbecd0619d8ac", false, 0);
+    CHECK(legacy.verifyPassword("pass1234"));
+    CHECK(!legacy.verifyPassword("pass12345"));
+    CHECK(legacy.needsRehash());
+    Customer bogus("bogus");
+    bogus.restoreCredentials(salt, "pbkdf2_sha256$abc$deadbeef", false, 0);
+    CHECK(!bogus.verifyPassword("pass1234"));
+    bogus.restoreCredentials(salt, "pbkdf2_sha256$999999999$deadbeef", false, 0); // > 10M cap
+    CHECK(!bogus.verifyPassword("pass1234"));
+    CHECK(bogus.needsRehash());
+
+    // Constant-time compare: equal only for equal bytes AND lengths. The
+    // v3.14 version folded the length gap into one byte, so a digest
+    // padded with 256 NUL bytes still verified.
+    CHECK(constantTimeEquals("abc", "abc"));
+    CHECK(!constantTimeEquals("abc", "abd"));
+    CHECK(!constantTimeEquals("abc", "abc" + std::string(256, '\0')));
+    CHECK(!constantTimeEquals("", std::string(256, '\0')));
+    Customer padded("padded");
+    const std::string digest = User::deriveHash(salt, "pw-padded");
+    padded.restoreCredentials(salt, digest + std::string(256, '\0'), false, 0);
+    CHECK(!padded.verifyPassword("pw-padded"));
 }
 
 /* ============================================================
@@ -467,13 +465,13 @@ static void testDates()
 
     // ---- legacy CSV round-trip: a pre-2.3.0 reservations.csv ------------
     const std::string dir = "/tmp/crs_test_legacy_dates";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     {
         RentalManager m;
         m.seedDemoData();
         std::string err;
-        CHECK(m.registerCustomer("legacy", "pass123"));
-        CHECK(m.login("legacy", "pass123"));
+        CHECK(m.registerCustomer("legacy", "pass1234"));
+        CHECK(m.login("legacy", "pass1234"));
         CHECK(m.makeReservation("Dena Plus", 4, 8, err));
         m.logout();
         CHECK(m.saveData(dir)); // writes ISO dates
@@ -528,7 +526,7 @@ static void testDates()
         CHECK(r3 != nullptr);
         CHECK_EQ(Date::toISO(r3->startDate()), std::string("2050-01-05"));
     }
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 }
 
 /* ============================================================
@@ -544,11 +542,14 @@ static void testRentalManagerAccounts()
     CHECK(!m.login("ghost", "whatever"));
     CHECK(!m.isLoggedIn());
 
-    CHECK(m.registerCustomer("ali", "1234"));
-    CHECK(!m.registerCustomer("ali", "5678")); // duplicate username
-    CHECK(!m.registerCustomer("bob", "abc"));  // password too short
+    CHECK(m.registerCustomer("ali", "secret12"));
+    CHECK(!m.registerCustomer("ali", "secret34")); // duplicate username
+    CHECK(!m.registerCustomer("bob", "abc"));      // password too short
+    // (v3.15.0) The policy minimum is 8 characters (NIST SP 800-63B).
+    CHECK(!m.registerCustomer("bob", "1234567"));
+    CHECK(m.registerCustomer("bob", "12345678"));
 
-    CHECK(m.login("ali", "1234"));
+    CHECK(m.login("ali", "secret12"));
     CHECK(m.currentUserRole() == "Customer");
     m.logout();
     CHECK(!m.isLoggedIn());
@@ -561,8 +562,8 @@ static void testRentalManagerAccounts()
 
     // Only a manager can create staff/manager accounts.
     CHECK(!m.registerStaffAccount("x", "pass1234", "Customer"));
-    m.login("ali", "1234"); // not a manager, but registerStaffAccount
-                            // is a direct API call in tests
+    m.login("ali", "secret12"); // not a manager, but registerStaffAccount
+                                // is a direct API call in tests
 
     // 3 wrong passwords -> automatic block (brute-force guard).
     RentalManager m2;
@@ -606,36 +607,56 @@ static void testRentalManagerReservations()
 
     // REGRESSION: renewRental used to print "extended" and change nothing.
     CHECK(!m.renewRental("Benz C200", 2, err)); // not rented yet
-    CHECK(!m.deliverCar("Benz C200", err) ? false : true);
-    CHECK(benz->status() == CarStatus::Rented);
 
-    // Second booking exists -> renewal must be refused (queue discipline)
+    // (v3.15.0) Hand-overs and returns are front-desk work. A customer
+    // session is refused at the facade - before, any customer could
+    // process their own return through the API and skip the late fee.
+    CHECK(!m.deliverCar("Benz C200", err));
+    CHECK(benz->status() == CarStatus::Reserved);
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
+    CHECK(m.deliverCar("Benz C200", err));
+    CHECK(benz->status() == CarStatus::Rented);
+    m.logout();
+    CHECK(m.login("ali", "customer123"));
+
+    // The next booking (10..12) starts the day after this return, so a
+    // 2-day extension would overlap it and must be refused.
     CHECK(!m.renewRental("Benz C200", 2, err));
     CHECK_EQ(benz->currentReservation()->endDate(), 9); // unchanged
 
     // REGRESSION: income was booked TWICE (on reservation AND on return).
-    CHECK_EQ(benz->totalIncome(), 0.0);      // nothing earned at booking time!
+    CHECK_EQ(benz->totalIncome(), 0.0);       // nothing earned at booking time!
+    CHECK(!m.returnCar("Benz C200", 9, err)); // not by the customer
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
     CHECK(m.returnCar("Benz C200", 9, err)); // on-time return
     // ali is a seeded Silver member: 5 days x 180 = 900, less the
     // 3% long-rental AND 3% Silver rates stacked -> 846.81, no
     // penalty.                                     (v3.0.0)
     CHECK(approx(benz->totalIncome(), 846.81));
+    m.logout();
+    CHECK(m.login("ali", "customer123"));
 
     // Customer is charged and can pay.
     CHECK(approx(m.currentCustomerBalance(), 846.81));
     CHECK(m.myReservations().size() == 1); // the 10..12 booking remains
     CHECK(approx(m.payBill(), 846.81));
     CHECK(approx(m.currentCustomerBalance(), 0.0));
+    CHECK_EQ(m.auditLog().all().back().action, std::string("bill.paid")); // (v3.15.0)
 
     // Late return: deliver next booking (10..12), return on day 15.
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
     CHECK(m.deliverCar("Benz C200", err));
+    CHECK(!m.returnCar("Benz C200", 9, err)); // before the pickup day: refused
     CHECK(m.returnCar("Benz C200", 15, err));
     // 3 days x 180 = 540 -> 508.09 after the 3% + 3% stack, + 3 late
     // days x 180 x 1.5 = 810 (never discounted) -> 1318.09.
     //                                     (v3.0.0)
     CHECK(approx(benz->totalIncome(), 846.81 + 1318.086));
     CHECK(benz->status() == CarStatus::Available);
-    CHECK(!m.isLoggedIn() || m.currentUserRole() == "Customer");
+    CHECK(m.currentUserRole() == "Staff");
 }
 
 static void testRentalManagerFleetAndMaintenance()
@@ -763,13 +784,13 @@ static void testRentalManagerPersistence()
 {
     const std::string dir = "/tmp/crs_test_data";
 
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     {
         RentalManager m;
         m.seedDemoData();
         std::string err;
-        m.registerCustomer("reza", "pass123");
-        CHECK(m.login("reza", "pass123"));
+        m.registerCustomer("reza", "pass1234");
+        CHECK(m.login("reza", "pass1234"));
         CHECK(m.makeReservation("Benz C200", 3, 5, err));
         m.logout();
         m.login("sara", "staff123");
@@ -783,7 +804,7 @@ static void testRentalManagerPersistence()
         CHECK(m.loadData(dir));
 
         // Users survive with credentials intact.
-        CHECK(m.login("reza", "pass123"));
+        CHECK(m.login("reza", "pass1234"));
         m.logout();
         CHECK(!m.login("reza", "nope"));
 
@@ -794,7 +815,7 @@ static void testRentalManagerPersistence()
         CHECK(benz != nullptr);
         CHECK(approx(benz->totalIncome(), 1063.8));
 
-        m.login("reza", "pass123");
+        m.login("reza", "pass1234");
         CHECK(approx(m.currentCustomerBalance(), 1063.8));
         m.logout();
 
@@ -963,7 +984,7 @@ static void testRentalManagerStats()
 static void testRentalManagerReports()
 {
     const std::string dir = "/tmp/crs_test_reports";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     RentalManager m;
     m.seedDemoData();
@@ -1338,7 +1359,7 @@ static void testJsonEscaping()
 static void testJsonExport()
 {
     const std::string dir = "/tmp/crs_test_json";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     /* ---- todaySerial round-trips through the calendar layer ---- */
     const int today = Date::todaySerial();
@@ -1405,10 +1426,13 @@ static void testJsonExport()
     {
         RentalManager m;
         m.seedDemoData();
-        // A car name that breaks naive JSON writers: quote, backslash
-        // and a raw newline — none of which CSV could ever carry.
+        // Car names that break naive JSON writers: quote, backslash and
+        // comma. (v3.15.0) Control characters never enter a name at all —
+        // a raw newline would break every console table downstream; the
+        // \n escape itself stays pinned by the JSON-escaping suite.
         CHECK(m.addCar(new Car("P\\206 \"GT\"", "Peugeot", 90.0)));
-        CHECK(m.addCar(new Car("Multi\nLine \"car\"", "Debug", 10.0)));
+        CHECK(!m.addCar(new Car("Multi\nLine \"car\"", "Debug", 10.0)));
+        CHECK(m.addCar(new Car("Comma, \"quoted\" car", "Debug", 10.0)));
         std::string err;
         CHECK(m.login("admin", "manager123"));
         CHECK(m.recordMaintenance("Tucson 2023", "2026-11-01", "oil change + filters", 45.5, err));
@@ -1449,7 +1473,7 @@ static void testJsonExport()
         const json_check::JsonValue *fleet = json_check::member(root, "fleet");
         CHECK(fleet != nullptr && fleet->items.size() == 10);
         CHECK(json_check::fleetCarNamed(root, "P\\206 \"GT\"") != nullptr);
-        CHECK(json_check::fleetCarNamed(root, "Multi\nLine \"car\"") != nullptr);
+        CHECK(json_check::fleetCarNamed(root, "Comma, \"quoted\" car") != nullptr);
 
         // The maintenance log travelled intact.
         const json_check::JsonValue *tucson = json_check::fleetCarNamed(root, "Tucson 2023");
@@ -1549,7 +1573,7 @@ static void testJsonExport()
 static void testJsonLoyaltyExport()
 {
     const std::string dir = "/tmp/crs_test_json_loyalty";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     RentalManager m;
     CHECK(m.addCar(new Car("Rider", "TestCo", 40.0)));
@@ -1774,7 +1798,8 @@ static void testPermissions()
 {
     // Managers hold the whole matrix, staff the front-desk trio,
     // customers (and unknown roles) nothing at all.
-    CHECK_EQ(rolePermissions("Manager").size(), std::size_t(7));
+    // (v3.15.0) manage-fleet and manage-data joined the manager's set.
+    CHECK_EQ(rolePermissions("Manager").size(), std::size_t(9));
     CHECK_EQ(rolePermissions("Staff").size(), std::size_t(3));
     CHECK(rolePermissions("Customer").empty());
     CHECK(rolePermissions("ghost").empty());
@@ -2078,8 +2103,14 @@ static void testRentalManagerWaitlist()
     // Two wishes on two cars; the earliest pickup lists first even
     // though it was joined later.
     CHECK(m.joinWaitlist("Pride 131", s1 + 1, s1 + 3, err)); // wish #2
-    m.sendToMaintenance("Samand LX");                        // a serviced car is wish-worthy
-    CHECK(m.joinWaitlist("Samand LX", s1, s1 + 1, err));     // wish #3
+    // (v3.15.0) maintenance transitions are staff work, not a customer's.
+    CHECK(!m.sendToMaintenance("Samand LX"));
+    m.logout();
+    CHECK(m.login("sara", "staff123"));
+    CHECK(m.sendToMaintenance("Samand LX")); // a serviced car is wish-worthy
+    m.logout();
+    CHECK(m.login("behnam", "pass1234"));
+    CHECK(m.joinWaitlist("Samand LX", s1, s1 + 1, err)); // wish #3
     CHECK(m.totalWaitlisted() == std::size_t(2));
     CHECK(m.myWaitlist().size() == std::size_t(2));
     CHECK(m.myWaitlist().front()->startDate() == s1); // Samand wish
@@ -2105,13 +2136,13 @@ static void testRentalManagerWaitlist()
     m.logout();
 
     /* ---- auto-promotion on return ---- */
-    m.login("ali", "customer123");
+    m.login("sara", "staff123");
     CHECK(m.deliverCar("Pride 131", err)); // ali drives off with his booking
     m.logout();
     m.login("parisa", "pass1234");
     CHECK(m.joinWaitlist("Pride 131", s1 + 1, s1 + 3, err)); // wish #4
     m.logout();
-    m.login("ali", "customer123");
+    m.login("sara", "staff123");
     CHECK(m.returnCar("Pride 131", s1 + 2, err)); // on-time return frees it
     m.logout();
     {
@@ -2140,6 +2171,8 @@ static void testRentalManagerWaitlist()
     /* ---- manual serve of the wish the auto pass left behind ---- */
     m.login("ali", "customer123");
     CHECK(m.makeReservation("Benz C200", s1, s1 + 4, err));
+    m.logout();
+    m.login("sara", "staff123");
     CHECK(m.deliverCar("Benz C200", err)); // Benz is out with ali now
     m.logout();
     m.login("parisa", "pass1234");
@@ -2148,7 +2181,7 @@ static void testRentalManagerWaitlist()
     m.login("behnam", "pass1234");
     CHECK(m.joinWaitlist("Benz C200", s1 + 6, s1 + 7, err)); // wish #6
     m.logout();
-    m.login("ali", "customer123");
+    m.login("sara", "staff123");
     CHECK(m.returnCar("Benz C200", s1 + 4, err)); // auto-books parisa ONLY
     {
         Car *car = m.searchCar("Benz C200");
@@ -2320,7 +2353,7 @@ static void testLoyaltyMaths()
 static void testRentalManagerLoyalty()
 {
     const std::string dir = "/tmp/crs_loyalty_data";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
 
     RentalManager m;
     CHECK(m.registerCustomer("parisa", "pass1234"));
@@ -2459,8 +2492,8 @@ static void testRentalManagerLoyalty()
     m.logout();
 
     // Staff sessions have no standing and cannot redeem.
-    CHECK(m.registerStaffAccount("st", "st1234", "Staff"));
-    m.login("st", "st1234");
+    CHECK(m.registerStaffAccount("st", "st123456", "Staff"));
+    m.login("st", "st123456");
     CHECK(m.myLoyalty().points == 0);
     CHECK(m.myLoyalty().completedRentals == 0);
     CHECK(m.redeemPoints(50, err) == -1.0);
@@ -2503,7 +2536,7 @@ static void testRentalManagerLoyalty()
 static void testLoyaltyOverview()
 {
     const std::string dir = "/tmp/crs_loyalty_overview";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     // Five customers across the ranks, a top-member tie, one staff
@@ -2693,7 +2726,7 @@ static void testReminderMaths()
 static void testRecurringFacade()
 {
     const std::string dir = "/tmp/crs_recurring";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
@@ -2851,7 +2884,7 @@ static void testRecurringFacade()
 static void testRentalManagerReminders()
 {
     const std::string dir = "/tmp/crs_reminders";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
@@ -2983,7 +3016,7 @@ static void testRescheduleMoveRules()
 static void testRentalManagerReschedule()
 {
     const std::string dir = "/tmp/crs_reschedule";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
@@ -3191,7 +3224,7 @@ static void testRentalManagerReschedule()
 static void testRentalHistoryLedger()
 {
     const std::string dir = "/tmp/crs_rental_history";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     // Append-only: records come back in completion order.
@@ -3323,7 +3356,7 @@ static void testMonthlyReportBuilder()
 static void testRentalManagerMonthly()
 {
     const std::string dir = "/tmp/crs_monthly";
-    std::system(("rm -rf " + dir).c_str());
+    removeTree(dir);
     std::filesystem::create_directories(dir);
 
     RentalManager m;
@@ -3688,79 +3721,28 @@ static void testI18n()
     CHECK(!i18n::setLangByName("de"));
     CHECK(i18n::lang() == i18n::Lang::Fa);
 
-    // (v3.7.0 regression net) the v3.6.0 byte-splitter could swallow a
-    // space at a chunk boundary, corrupting long table keys so the big
-    // menus silently fell back to English — pin their FA lookups.
-    CHECK(strcmp(i18n::tr("  1. View fleet\n"
-                          "  2. Search car by name\n"
-                          "  3. My reservations\n"
-                          "  4. Make a reservation\n"
-                          "  5. Find cars free for a date range\n"
-                          "  6. Join a waitlist\n"
-                          "  7. My waitlist (leave)\n"
-                          "  8. Renew a rental\n"
-                          "  9. Pay my bill\n"
-                          " 10. My loyalty card\n"
-                          " 11. Redeem points on my bill\n"
-                          " 12. Logout\n"
-                          " 13. Change a booking (move dates)\n"),
-                 "  1. View fleet\n"
-                 "  2. Search car by name\n"
-                 "  3. My reservations\n"
-                 "  4. Make a reservation\n"
-                 "  5. Find cars free for a date range\n"
-                 "  6. Join a waitlist\n"
-                 "  7. My waitlist (leave)\n"
-                 "  8. Renew a rental\n"
-                 "  9. Pay my bill\n"
-                 " 10. My loyalty card\n"
-                 " 11. Redeem points on my bill\n"
-                 " 12. Logout\n"
-                 " 13. Change a booking (move dates)\n") != 0);
-    CHECK(strcmp(i18n::tr("  1. View fleet\n  2. Search car by name\n"
-                          "  3. Deliver car to customer\n"
-                          "  4. Process car return (with penalty)\n"
-                          "  5. Send car to maintenance\n"
-                          "  6. Finish maintenance\n"
-                          "  7. Show maintenance history\n"
-                          "  8. Serve waitlist now\n  9. Logout\n"),
-                 "  1. View fleet\n  2. Search car by name\n"
-                 "  3. Deliver car to customer\n"
-                 "  4. Process car return (with penalty)\n"
-                 "  5. Send car to maintenance\n"
-                 "  6. Finish maintenance\n"
-                 "  7. Show maintenance history\n"
-                 "  8. Serve waitlist now\n  9. Logout\n") != 0);
-    CHECK(strcmp(i18n::tr("  1. Add car\n  2. View fleet (insertion order)\n"
-                          "  3. View fleet (sorted by name - AVL index)\n"
-                          "  4. Search fleet by keyword\n  5. Fleet statistics\n"
-                          "  6. Fleet analytics dashboard\n"
-                          "  7. Audit log (who did what)\n"
-                          "  8. Loyalty program overview\n  9. Income report\n"
-                          " 10. Export CSV & JSON reports\n 11. Block user\n"
-                          " 12. Unblock user\n 13. Create staff account\n"
-                          " 14. Save data to disk\n 15. Save & logout\n"
-                          " 16. Exit program\n"
-                          " 17. Monthly report (revenue & bookings)\n"
-                          " 18. Save monthly report as PNG\n"
-                          " 19. Save loyalty overview as PNG\n"
-                          " 20. Save analytics dashboard as PNG\n"
-                          " 21. Save all three reports as one PDF\n"),
-                 "  1. Add car\n  2. View fleet (insertion order)\n"
-                 "  3. View fleet (sorted by name - AVL index)\n"
-                 "  4. Search fleet by keyword\n  5. Fleet statistics\n"
-                 "  6. Fleet analytics dashboard\n"
-                 "  7. Audit log (who did what)\n"
-                 "  8. Loyalty program overview\n  9. Income report\n"
-                 " 10. Export CSV & JSON reports\n 11. Block user\n"
-                 " 12. Unblock user\n 13. Create staff account\n"
-                 " 14. Save data to disk\n 15. Save & logout\n"
-                 " 16. Exit program\n"
-                 " 17. Monthly report (revenue & bookings)\n"
-                 " 18. Save monthly report as PNG\n"
-                 " 19. Save loyalty overview as PNG\n"
-                 " 20. Save analytics dashboard as PNG\n"
-                 " 21. Save all three reports as one PDF\n") != 0);
+    // (v3.15.0) Menus are translated label by label. The v3.7.0 net
+    // pinned three whole-menu keys - and kept passing while the real
+    // manager menu fell back to English after options 22-24 were
+    // appended to it. Now every heading and label of every menu must
+    // translate, so a new option can never drop a menu to English.
+    const auto allTranslated = [](const auto &items)
+    {
+        for (const menus::Item &item : items)
+            if (strcmp(i18n::tr(item.label), item.label) == 0 ||
+                strcmp(i18n::tr(item.group), item.group) == 0)
+                return false;
+        return true;
+    };
+    CHECK(allTranslated(menus::kCustomer));
+    CHECK(allTranslated(menus::kStaff));
+    CHECK(allTranslated(menus::kManager));
+    CHECK(strcmp(i18n::tr("Driving licenses (review & record)"),
+                 "\u06af\u0648\u0627\u0647\u06cc\u0646\u0627\u0645\u0647\u200c\u0647\u0627 "
+                 "(\u0628\u0627\u0632\u0628\u06cc\u0646\u06cc \u0648 \u062b\u0628\u062a)") == 0);
+    CHECK_EQ(menus::maxNumber(menus::kManager), 29);
+    CHECK_EQ(menus::maxNumber(menus::kCustomer), 15);
+    CHECK_EQ(menus::maxNumber(menus::kStaff), 10);
 
     // Persistence round-trip through ./data/lang.txt.
     std::filesystem::create_directories("data");
@@ -4261,6 +4243,9 @@ int main()
     runSuite("Rest: router & serialisation", testRest);
 
     test_compliance_and_service();
+
+    // (v3.15.0) Regression suites for the engineering audit findings.
+    runHardeningSuites();
 
     std::cout << "\n" << g_checks << " checks, " << g_failures << " failure(s)\n";
     if (g_failures == 0)

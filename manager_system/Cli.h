@@ -23,6 +23,10 @@
  *                   the value is validated (and persisted) by main()
  *    - --serve    : (v3.7.0) run the read-only REST API instead of
  *                   the menu loop; optional port, default 8080
+ *    - --reset-password USER : (v3.15.0) offline account recovery -
+ *                   sets a new password for USER in ./data (asked
+ *                   twice, hidden) and lifts the lock, then exits;
+ *                   rescues a desk whose last manager is locked out
  *    - unknown    : error carries the offending argument; the
  *                   caller prints a hint and exits 1
  * ============================================================
@@ -44,8 +48,9 @@ struct Options
     std::string lang;                      /// --lang (v3.6.0): "fa" | "en"; empty = auto
     int servePort = 0;                     /// --serve (v3.7.0): REST port; 0 = off
     std::string bindAddress = "127.0.0.1"; /// --bind (v3.13.0): REST listen address
-    std::string apiToken; /// --token (v3.14.0): require Bearer auth on the REST API
-    std::string error;    /// non-empty -> usage error, names the argument
+    std::string apiToken;          /// --token (v3.14.0): require Bearer auth on the REST API
+    std::string resetPasswordUser; /// --reset-password (v3.15.0): offline recovery
+    std::string error;             /// non-empty -> usage error, names the argument
 };
 
 inline Options parse(int argc, char *argv[])
@@ -129,6 +134,21 @@ inline Options parse(int argc, char *argv[])
                 return opts;
             }
             opts.apiToken = value;
+        }
+        else if (arg == "--reset-password" || arg.rfind("--reset-password=", 0) == 0)
+        {
+            // "--reset-password USER" or "--reset-password=USER" (v3.15.0).
+            std::string value;
+            if (arg.size() > 17)
+                value = arg.substr(17);
+            else if (i + 1 < argc && argv[i + 1][0] != '-')
+                value = argv[++i];
+            if (value.empty())
+            {
+                opts.error = "--reset-password needs a username";
+                return opts;
+            }
+            opts.resetPasswordUser = value;
         }
         else if (arg == "--serve" || arg.rfind("--serve=", 0) == 0)
         {

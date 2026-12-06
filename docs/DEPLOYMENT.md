@@ -19,31 +19,35 @@ resets to the demo seed. `reports/` holds exported CSV/JSON/PNG/PDF.
 Images are published on every tagged release to GHCR:
 
 ```sh
-docker pull ghcr.io/abolfazlrwm/car-rental-system:3.14.0
+docker pull ghcr.io/abolfazlrwm/car-rental-system:3.15.0
 docker pull ghcr.io/abolfazlrwm/car-rental-system:latest
 
 # interactive console (needs -t; the UI is the product here)
 docker run -it ghcr.io/abolfazlrwm/car-rental-system:latest
 
-# keep your data between runs
-docker run -it -v "$PWD/data:/workspace/data" \
+# keep your data between runs - as your own (non-root) user
+docker run -it --user "$(id -u):$(id -g)" -v "$PWD/data:/workspace/data" \
   ghcr.io/abolfazlrwm/car-rental-system:latest
 
 # REST API, reachable from the host — with authentication
-docker run -d -p 8080:8080 \
-  ghcr.io/abolfazlrwm/car-rental-system:latest \
-  --serve=8080 --bind=0.0.0.0 --token="$(openssl rand -hex 32)"
+printf 'CRS_API_TOKEN=%s\n' "$(openssl rand -hex 32)" > api.env   # chmod 600 it
+docker run -d -p 8080:8080 --user "$(id -u):$(id -g)" --env-file api.env \
+  ghcr.io/abolfazlrwm/car-rental-system:latest --serve=8080 --bind=0.0.0.0
 ```
 
 Every endpoint except `/health` then requires
 `Authorization: Bearer <token>` (see [API.md](API.md)). Pass the token
-to clients as an environment variable, never in a URL.
+through an env file rather than `--token=…`: command-line arguments
+show up in `ps` and in `docker inspect`'s args. Never put it in a URL.
 
 Notes that matter:
 
 - The image is Debian slim; the binary is at `/usr/local/bin/car_rental`,
-  workdir `/workspace`, UTF-8 locale pre-set so the Persian UI
-  renders correctly inside the container.
+  workdir `/workspace` (writable for any uid, so `--user` works with or
+  without a volume), UTF-8 locale pre-set so the Persian UI renders
+  correctly inside the container. The default user is root only so
+  existing bind-mount setups keep working — prefer `--user`.
+- `docker stop` sends SIGTERM; `--serve` exits cleanly on it (v3.15.0).
 - The REST server binds **127.0.0.1 by default — inside the
   container that means the published port would stay unreachable**.
   Pass `--bind=0.0.0.0` as shown above whenever you use `-p`.
@@ -96,6 +100,20 @@ and authentication. If the proxy runs in a container, use the
 `--bind=0.0.0.0` Docker variant above on a private Docker network
 only.
 
+## Account recovery
+
+If nobody can log in as a manager (for example the only manager
+account got locked after three wrong passwords), stop the program and
+run, next to the `data/` folder:
+
+```sh
+car_rental --reset-password admin     # asks twice for the new password
+```
+
+It sets the password, unlocks the account and records
+`password.recovered` in the audit trail. It needs the same file-system
+access as editing `data/users.csv`, so it grants nothing new.
+
 ## Upgrading
 
 Back up first — it is one command in the manager menu (option 24:
@@ -103,3 +121,17 @@ Back up first — it is one command in the manager menu (option 24:
 releases read older data files (missing columns become documented
 defaults — see [DATA_FORMATS.md](DATA_FORMATS.md)); the reverse is
 not guaranteed.
+
+**3.14 → 3.15.** Nothing to migrate: existing data loads as is.
+Things to know:
+
+- Each account's password hash is upgraded to the 600,000-iteration
+  format on its next successful login. A file containing upgraded
+  hashes cannot be verified by 3.14.x or older — keep the pre-upgrade
+  backup if you might downgrade.
+- A new `data/maintenance.csv` holds the maintenance history (older
+  releases simply ignore it).
+- New passwords need 8+ characters; existing shorter passwords keep
+  working until they are changed.
+- The console now saves after every change. If a save fails it says
+  so — before, a failed save still printed "Data saved".

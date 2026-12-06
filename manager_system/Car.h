@@ -72,6 +72,7 @@ class Car
     const std::string &name() const { return name_; }
     const std::string &brand() const { return brand_; }
     double pricePerDay() const { return pricePerDay_; }
+    void setPricePerDay(double rate) { pricePerDay_ = rate; } // facade validates (v3.15.0)
     CarStatus status() const { return status_; }
     void setStatus(CarStatus s) { status_ = s; }
     bool isAvailableForBooking() const
@@ -138,9 +139,12 @@ class Car
 
     /// Remove and RETURN the highest-priority wish whose desired
     /// range still fits the schedule (no overlap with queued
-    /// bookings). Wishes that do not fit stay queued. nullptr when
-    /// nothing fits. Ownership of the entry moves to the caller.
-    WaitlistEntry *takeBestWaitlistEntry();
+    /// bookings) and passes `eligible` when one is given (v3.15.0:
+    /// the facade re-checks the driving license). Wishes that do not
+    /// qualify stay queued. nullptr when nothing qualifies. Ownership
+    /// of the entry moves to the caller.
+    WaitlistEntry *
+    takeBestWaitlistEntry(const std::function<bool(const WaitlistEntry *)> &eligible = nullptr);
 
     /// Remove every wish filed by `username` and hand the entries
     /// back (caller deletes them). Empty when they wait for nothing.
@@ -193,6 +197,16 @@ class Car
     /* ---------------- Maintenance ---------------- */
     void addMaintenanceLog(const std::string &date, const std::string &description, double cost);
     const std::vector<MaintenanceRecord> &maintenanceLog() const { return maintenanceLog_; }
+
+    /// Re-attach a saved maintenance record (data/maintenance.csv,
+    /// v3.15.0) WITHOUT touching the cost ledger: the cumulative
+    /// maintenanceCost is restored from cars.csv, so replaying the
+    /// records through addMaintenanceLog() would count them twice.
+    void restoreMaintenanceRecord(const std::string &date, const std::string &description,
+                                  double cost)
+    {
+        maintenanceLog_.emplace_back(date, description, cost);
+    }
 
   private:
     std::string name_;

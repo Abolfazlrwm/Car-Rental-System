@@ -19,9 +19,26 @@ Forward, yes. Newer releases read older `data/` files; columns added
 in later versions become documented defaults (pre-2.7.0 users lose
 nothing, pre-3.12.0 customers simply have no license expiry recorded
 and keep the unchecked behaviour). The reverse — an old binary
-reading a newer file — is not guaranteed. The manager's option 24
-writes a timestamped backup of all six state files before you
+reading a newer file — is not guaranteed (for example, 3.14 cannot
+verify a password hash that 3.15 upgraded). The manager's option 24
+writes a timestamped backup of all seven state files before you
 experiment.
+
+## I forgot the manager password / every manager is locked out
+
+A manager can unlock any account (option 12) or give it a new password
+(option 26). If no manager can log in, stop the program and run
+`car_rental --reset-password admin` next to the `data/` folder — it
+asks twice for the new password, unlocks the account and leaves a
+`password.recovered` entry in the audit trail.
+
+## The program said "some saved data was damaged"
+
+Since v3.15.0 a malformed row no longer stops the program: it is
+skipped (or a broken counter is reset), the startup screen lists what
+happened, and the untouched originals are copied to
+`data/backups/load-repair-<timestamp>/` before anything is saved over
+them. Fix the rows and copy the file back, or carry on.
 
 ## Why can't I book a car?
 
@@ -57,10 +74,9 @@ unless you say otherwise.
 
 ## Does the browser demo persist anything?
 
-Since v3.14.0, yes. The interactive demo mirrors the six state files
-into the browser's `localStorage` every time you save (option 14, or
-the save-and-logout / exit paths) and restores them on the next
-reload — the same fleet, accounts and bookings come back, entirely
+Since v3.14.0, yes. The interactive demo mirrors the state files
+into the browser's `localStorage` every time the state is saved (after
+every change since v3.15.0) and restores them on the next reload — the same fleet, accounts and bookings come back, entirely
 client-side. The *Reset* button wipes the stored state (it asks
 first), and `--demo` autoplay keeps its fresh-fleet contract.
 Reports and PNG/PDF files are real files the program generates — the
@@ -68,11 +84,13 @@ demo hands them to you as downloads.
 
 ## How is this tested?
 
-5,674 checks on every push: gcc + clang on Linux, MSVC on Windows,
+6,253 checks on every push: gcc + clang on Linux, MSVC on Windows,
 CMake/ctest on all three OSes, AddressSanitizer + UBSan, gcovr
 coverage, clang-format enforcement, a version-declaration agreement
-check, and a Node smoke test that drives the real WASM bundle
-end-to-end. The REST router is tested without sockets. See
+check, a Persian-translation completeness check, a Node smoke test
+that drives the real WASM bundle end-to-end, and live checks of the
+binary itself (EOF handling, the REST rebinding guard, idle clients,
+SIGTERM). The REST router is tested without sockets. See
 [DEVELOPMENT.md](DEVELOPMENT.md) to run all of it locally.
 
 ## How do I report a bug or a security issue?

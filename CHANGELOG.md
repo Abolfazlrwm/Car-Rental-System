@@ -1,19 +1,149 @@
 # Changelog
 
-## [Unreleased]
-
-### Security
-
-- Clarify that REST bearer authentication is opt-in, `/health` remains
-  public, the API exposes operational and audit data, and transport TLS
-  must be provided by a trusted reverse proxy.
-- Correct the Docker REST example to bind the container interface and use
-  a bearer token instead of publishing an unreachable, unauthenticated
-  loopback listener.
-
 All notable changes to the Car Rental System are documented in this file.
 The detailed v1.0 → v2.0 story lives in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
+
+## [Unreleased]
+
+## [3.15.0] — 2026-12-07
+
+An engineering-audit release: every finding below was reproduced
+against v3.14.0 (sanitizer harness, live binary, or both) before it was
+fixed, and each fix has a regression test in `tests/test_hardening.cpp`.
+Suite: **6,253 checks** (5,674 in v3.14.0), clean under ASan + UBSan.
+See [SECURITY.md](SECURITY.md) for the vulnerability summary.
+
+### Security
+
+- **CSV injection → privilege escalation (critical).** `users.csv` was
+  written with raw usernames and split on `,`; self-registering
+  `mallory,<salt>,<hash>,Manager,…` produced a Manager account with an
+  attacker-chosen password after the next save/load. Every data file
+  now goes through one RFC 4180 codec (`Csv.h`), and new usernames,
+  car names and amounts are validated (`Validation.h`).
+- **Memory corruption from data files.** A reservation row naming a
+  Staff/Manager account was cast to a customer (heap overflow on the
+  next return); an out-of-range car status indexed the analytics arrays
+  out of bounds. Both are refused or repaired by the new loader.
+- **Facade authorization completed.** Adding cars, maintenance
+  transitions, deliveries, returns, backups, the license review and the
+  income report had no permission check, so a customer could, e.g.,
+  process their own return and skip the late fee. All are gated and
+  audited; new permissions `manage-fleet` and `manage-data`;
+  `VIEW_AUDIT_LOG` is finally enforced.
+- **Passwords**: PBKDF2-HMAC-SHA256 at **600,000 iterations** (OWASP
+  2023), self-describing hashes (`pbkdf2_sha256$600000$…`), legacy
+  100k digests re-hashed on the next login; new passwords need 8+
+  characters; input is not echoed on terminals.
+- **Login**: one failure message and equal hashing work for unknown
+  users and wrong passwords (no enumeration); a manager cannot block
+  their own account or the last active manager.
+- `constantTimeEquals` ignored a length gap of 256 bytes; the REST
+  token check and password verification now share one fixed routine.
+- **REST**: per-connection timeouts and a header deadline (one idle
+  client blocked the server for everyone, forever), SIGPIPE-safe
+  partial-send loop, route exceptions → 500, DNS-rebinding guard
+  (loopback `Host` required in open loopback mode), sanitised log lines
+  (decoded `%0a`/`%1b` reached the console), `no-store` / `nosniff`
+  headers, the token from `CRS_API_TOKEN` (arguments show in `ps`), an
+  honest startup banner with a warning for open non-loopback binds,
+  and a `const RentalManager &` router.
+- Docs: REST bearer authentication is opt-in, `/health` stays public,
+  the API exposes operational and audit data, and TLS belongs in a
+  trusted reverse proxy; the Docker example binds the container
+  interface and passes the token through an env file.
+
+### Fixed
+
+- A comma in a car name, or any malformed number, threw out of
+  `loadData()` and killed the program at every start. Loading never
+  throws on content now: broken rows are skipped, damaged counters
+  reset, and the console shows a load report; the untouched originals
+  are copied to `data/backups/load-repair-<timestamp>/` first.
+- **Maintenance history was never persisted** (the log was empty after a
+  restart while the cost total remained) — new `data/maintenance.csv`.
+- **Money lost precision on every save** (six significant digits:
+  123456.78 → 123457). State files keep exact values; reports and
+  `report.json` print cents.
+- **Non-atomic saves**: files were truncated in place with no error
+  check. Saves are now temp-file + verify + rename, and failures are
+  reported — "Save & logout" and "Exit" used to print "Data saved"
+  regardless.
+- **EOF looped forever** while logged in: a customer session repeated
+  its menu ~75,000 times a second and a manager session created a new
+  backup folder every second. EOF now saves and exits (CI-pinned).
+- **License compliance bypass**: moving a booking, shifting a series or
+  joining a waitlist past the license expiry was allowed; waitlist
+  promotion skips wishes the license no longer covers.
+- **Renewal** was refused whenever any other booking existed (a booking
+  two months out blocked a one-day extension); only an overlap refuses
+  now, naming the latest possible return.
+- **`GET /pickups` always returned an empty list** (it called the
+  customer-only view without a session); it serves the fleet-wide desk
+  view with booking ids.
+- **The Persian UI showed the whole manager menu in English** since
+  v3.12.0 (one translation key per menu); menus are now translated
+  label by label and CI checks that every UI string has a Persian
+  entry. The browser "session restored" line was untranslated too.
+- "Serve waitlist" named the customer of the car's earliest booking
+  instead of the one just booked.
+- Cancelling a series left the car RESERVED with an empty queue.
+- `returnCar` accepted a return before the pickup day;
+  `Date::parseFlexible` narrowed oversized legacy serials into garbage
+  dates; `AuditLog::loadCSV` appended instead of replacing; malformed
+  ledger dates could throw out of the monthly report; NaN costs slipped
+  past the `cost < 0` check; customers could book a pickup in the past.
+- The repository tracked both `PULL_REQUEST_TEMPLATE.md` and
+  `pull_request_template.md` (phantom changes on Windows/macOS), and
+  duplicate issue templates.
+
+### Added
+
+- **Cancel a booking** (customer option 14) — the freed window goes to
+  the waitlist.
+- **Change my password** (customer 15, staff 10, manager 25); **reset a
+  user's password** (manager 26); **user directory** (manager 27).
+- **Offline recovery**: `car_rental --reset-password USER`.
+- **Re-price a car** (manager 28) and **retire a car** (manager 29),
+  backed by a new `AVLTree::erase()` with rebalancing.
+- **Invoice at the desk**: processing a return prints the full priced
+  invoice and the points earned.
+- **Autosave** after every action that changed state.
+- Menus grouped by topic (numbers unchanged).
+- Report exports neutralise formula-looking cells (OWASP CSV
+  injection); `payBill` and renewals are audited.
+- `scripts/check_i18n.py` and the benchmark harnesses
+  `scripts/bench_gen.py`, `bench_boot.py`, `bench_rest.py` (the latter
+  three were cited by the docs but never committed).
+
+### Changed
+
+- Build: the core compiles once as a `crs_core` library; opt-in
+  `CRS_WERROR` / `CRS_SANITIZE`; install rule; the tree is warning-free
+  on GCC 15. Tests share `tests/TestFramework.h`; scratch cleanup no
+  longer shells out to `rm -rf` (a no-op on Windows).
+- CI checks header formatting, Persian translation completeness, EOF
+  handling for every role, the REST rebinding guard, idle-client bound
+  and clean SIGTERM exit.
+- Docker: `/workspace` is writable for any uid so the image runs with
+  `--user`; the docs recommend it.
+
+### Performance
+
+- PBKDF2 (100k iterations) 236 ms → 60 ms with bit-identical output;
+  the ASan suite 420 s → 38 s.
+- Validated loading of 10,000 bookings: 11.1 ms (9.4 ms unvalidated in
+  v3.14.0); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+### Upgrade notes
+
+- No migration needed; v3.14 data loads as is.
+- Password hashes upgrade to 600k iterations on each account's next
+  login — v3.14.x cannot verify upgraded hashes, so keep a backup if you
+  might downgrade.
+- The REST server answers `403` to non-loopback `Host` headers in open
+  loopback mode — use `http://127.0.0.1:PORT` or set a token.
 
 ## [3.14.0] — 2026-12-03
 

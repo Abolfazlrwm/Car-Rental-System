@@ -1,12 +1,16 @@
 #include "Date.h"
 
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 
 /* 1970-01-01 == serial day 0 (the Unix epoch, the booking floor). */
 const int Date::MIN_SERIAL = 0;
+
+/* 9999-12-31: the last day the 10-character ISO form can express. */
+const int Date::MAX_SERIAL = 2932896;
 
 namespace
 {
@@ -106,6 +110,21 @@ bool Date::isISODate(const std::string &text)
     return parseISO(text, serial);
 }
 
+bool Date::isCalendarDate(const std::string &text)
+{
+    if (text.size() != 10 || text[4] != '-' || text[7] != '-')
+        return false;
+    static const int kDigitPos[8] = {0, 1, 2, 3, 5, 6, 8, 9};
+    for (int pos : kDigitPos)
+        if (!std::isdigit(static_cast<unsigned char>(text[pos])))
+            return false;
+    const int y =
+        (text[0] - '0') * 1000 + (text[1] - '0') * 100 + (text[2] - '0') * 10 + (text[3] - '0');
+    const int m = (text[5] - '0') * 10 + (text[6] - '0');
+    const int d = (text[8] - '0') * 10 + (text[9] - '0');
+    return isValid(y, m, d);
+}
+
 bool Date::parseFlexible(const std::string &text, int &serialOut)
 {
     // New format first.
@@ -116,8 +135,10 @@ bool Date::parseFlexible(const std::string &text, int &serialOut)
     if (text.empty())
         return false;
     char *endp = nullptr;
-    const long value = std::strtol(text.c_str(), &endp, 10);
-    if (endp != text.c_str() + text.size() || value < MIN_SERIAL)
+    errno = 0;
+    const long long value = std::strtoll(text.c_str(), &endp, 10);
+    if (endp != text.c_str() + text.size() || errno == ERANGE || value < MIN_SERIAL ||
+        value > MAX_SERIAL)
         return false;
 
     serialOut = static_cast<int>(value);
