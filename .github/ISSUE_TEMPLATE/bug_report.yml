@@ -33,6 +33,14 @@ body:
       description: Paste the relevant terminal output (and any sanitizer output) here.
       render: text
   - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `./car_rental --version`.
+      placeholder: Car Rental Management System v3.15.0 — C++17, zero dependencies
+    validations:
+      required: true
+  - type: input
     id: environment
     attributes:
       label: OS & compiler
