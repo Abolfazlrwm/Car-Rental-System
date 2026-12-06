@@ -1204,6 +1204,60 @@ void testFleetLifecycle()
     CHECK(!cli::parse(2, const_cast<char **>(argv3)).error.empty());
 }
 
+/* ============================================================
+ *  CLI: the REST and recovery flags (previously untested)
+ * ============================================================ */
+void testCliServerFlags()
+{
+    auto parse = [](std::vector<std::string> args)
+    {
+        std::vector<char *> argv;
+        static std::vector<std::string> keep; // argv must outlive parse()
+        keep = std::move(args);
+        keep.insert(keep.begin(), "car_rental");
+        for (std::string &a : keep)
+            argv.push_back(&a[0]);
+        return cli::parse(static_cast<int>(argv.size()), argv.data());
+    };
+
+    // --serve: default port, explicit port in both forms, range checks.
+    CHECK_EQ(parse({"--serve"}).servePort, 8080);
+    CHECK_EQ(parse({"--serve", "9000"}).servePort, 9000);
+    CHECK_EQ(parse({"--serve=9001"}).servePort, 9001);
+    CHECK(!parse({"--serve=0"}).error.empty());
+    CHECK(!parse({"--serve=70000"}).error.empty());
+    CHECK(!parse({"--serve=abc"}).error.empty());
+    {
+        // A following non-numeric argument is not swallowed as the port.
+        const cli::Options o = parse({"--serve", "--no-color"});
+        CHECK(o.servePort == 8080 && o.noColor && o.error.empty());
+    }
+
+    // --bind: numeric IPv4 only, default loopback.
+    CHECK_EQ(parse({}).bindAddress, std::string("127.0.0.1"));
+    CHECK_EQ(parse({"--bind", "0.0.0.0"}).bindAddress, std::string("0.0.0.0"));
+    CHECK_EQ(parse({"--bind=10.1.2.3"}).bindAddress, std::string("10.1.2.3"));
+    CHECK(!parse({"--bind"}).error.empty());
+    CHECK(!parse({"--bind", "localhost"}).error.empty()); // not numeric: refused
+    CHECK(!parse({"--bind="}).error.empty());
+
+    // --token: 1..512 bytes, both forms.
+    CHECK_EQ(parse({"--token", "s3cret"}).apiToken, std::string("s3cret"));
+    CHECK_EQ(parse({"--token=abc"}).apiToken, std::string("abc"));
+    CHECK(!parse({"--token"}).error.empty());
+    CHECK(!parse({"--token="}).error.empty());
+    CHECK(!parse({"--token=" + std::string(513, 'x')}).error.empty());
+    CHECK(parse({"--token=" + std::string(512, 'x')}).error.empty());
+
+    // --reset-password never takes another flag as the username.
+    CHECK(!parse({"--reset-password", "--serve"}).error.empty());
+    {
+        const cli::Options o = parse({"--serve=8123", "--bind=0.0.0.0", "--token=t0k3n"});
+        CHECK(o.servePort == 8123 && o.bindAddress == "0.0.0.0" && o.apiToken == "t0k3n");
+        CHECK(o.error.empty());
+    }
+}
+
 } // namespace
 
 void runHardeningSuites()
@@ -1220,4 +1274,5 @@ void runHardeningSuites()
     runSuite("v3.15 cancel a booking", testCancelBooking);
     runSuite("v3.15 password lifecycle & user directory", testPasswordLifecycle);
     runSuite("v3.15 fleet lifecycle & invoices", testFleetLifecycle);
+    runSuite("v3.15 CLI server & recovery flags", testCliServerFlags);
 }
