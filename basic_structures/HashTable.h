@@ -5,6 +5,7 @@
 #include <functional>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 /**
@@ -94,7 +95,7 @@ class HashTable
   public:
     explicit HashTable(std::function<std::size_t(const K &)> hasher = std::hash<K>(),
                        bool ownsValues = false)
-        : buckets_(17, nullptr), size_(0), hasher_(hasher), ownsValues_(ownsValues)
+        : buckets_(17, nullptr), size_(0), hasher_(std::move(hasher)), ownsValues_(ownsValues)
     {
     }
 
