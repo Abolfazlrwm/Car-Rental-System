@@ -6,9 +6,30 @@
 
 namespace fs = std::filesystem;
 
+namespace
+{
+// Atomically reserve an empty sibling directory. Existing files, directories
+// and abandoned staging areas are never reused (or cleaned up by this save).
+bool reserveStage(const fs::path &target, fs::path &stage, std::error_code &ec)
+{
+    for (unsigned i = 0; i < 128; ++i)
+    {
+        stage = target;
+        stage += i == 0 ? ".tmp" : ".tmp." + std::to_string(i);
+        if (fs::create_directory(stage, ec))
+            return true;
+        if (ec && ec != std::errc::file_exists)
+            return false;
+    }
+    ec = std::make_error_code(std::errc::file_exists);
+    return false;
+}
+} // namespace
+
 bool writeFileAtomically(const std::string &path, const std::string &contents,
                          std::string &errorOut)
 {
+    errorOut.clear();
     const fs::path target(path);
     std::error_code ec;
     if (target.has_parent_path())
@@ -21,40 +42,35 @@ bool writeFileAtomically(const std::string &path, const std::string &contents,
         }
     }
 
-    fs::path temporary = target;
-    temporary += ".tmp";
+    fs::path stage;
+    if (!reserveStage(target, stage, ec))
     {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out)
-        {
-            errorOut = "cannot open " + temporary.string() + " for writing";
-            return false;
-        }
-        out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-        out.flush();
-        if (!out)
-        {
-            out.close();
-            fs::remove(temporary, ec);
-            errorOut = "write to " + temporary.string() + " failed (disk full?)";
-            return false;
-        }
-    } // closed before the rename — Windows cannot rename an open file
-
-    fs::rename(temporary, target, ec);
-    if (ec)
-    {
-        // Some C++ runtimes map rename() to a call that refuses to
-        // replace an existing file; retry as remove + rename.
-        std::error_code retry;
-        fs::remove(target, retry);
-        fs::rename(temporary, target, retry);
-        if (retry)
-        {
-            fs::remove(temporary, retry);
-            errorOut = "cannot replace " + target.string() + ": " + ec.message();
-            return false;
-        }
+        errorOut = "cannot stage " + target.string() + ": " + ec.message();
+        return false;
     }
-    return true;
+    const fs::path temporary = stage / "payload";
+    std::ofstream out(temporary, std::ios::binary);
+    if (out)
+    {
+        out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+        out.close(); // includes the flush; inspect the stream *after* close
+    }
+    if (!out)
+        errorOut = "cannot write staged contents for " + target.string();
+    else
+    {
+        // This is the only operation allowed to change the destination.
+        // If replacement fails, report it; unlinking the destination and
+        // retrying breaks atomicity and can destroy an unrelated directory.
+        fs::rename(temporary, target, ec);
+        if (ec)
+            errorOut = "cannot replace " + target.string() + ": " + ec.message();
+    }
+
+    // Never remove recursively: only clean up the two paths we created.
+    std::error_code ignored;
+    if (!errorOut.empty())
+        fs::remove(temporary, ignored);
+    fs::remove(stage, ignored);
+    return errorOut.empty();
 }
