@@ -13,10 +13,12 @@
  * ============================================================
  */
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 
@@ -72,11 +74,57 @@ inline void removeTree(const std::string &dir)
     std::filesystem::remove_all(dir, ignored);
 }
 
-/// A scratch directory under the platform temp folder (portable,
-/// unlike a hard-coded /tmp).
+/// Some production paths are relative (notably data/lang.txt). Run the entire
+/// suite in a directory owned by this invocation, even when launched from a
+/// real rental desk. Never reuse or remove an existing directory.
+class TestWorkspace
+{
+  public:
+    TestWorkspace() : previous_(std::filesystem::current_path())
+    {
+        namespace fs = std::filesystem;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const fs::path base = fs::absolute(fs::temp_directory_path());
+        for (unsigned i = 0; i < 128; ++i)
+        {
+            root_ = base / ("crs-tests-" + std::to_string(stamp) + "-" + std::to_string(i));
+            if (fs::create_directory(root_))
+            {
+                try
+                {
+                    fs::current_path(root_);
+                }
+                catch (...)
+                {
+                    fs::remove(root_);
+                    throw;
+                }
+                return;
+            }
+        }
+        throw std::runtime_error("could not allocate a test workspace");
+    }
+
+    TestWorkspace(const TestWorkspace &) = delete;
+    TestWorkspace &operator=(const TestWorkspace &) = delete;
+
+    ~TestWorkspace()
+    {
+        std::error_code ec;
+        std::filesystem::current_path(previous_, ec);
+        if (!ec)
+            std::filesystem::remove_all(root_, ec);
+        if (ec)
+            std::cerr << "Test workspace cleanup: " << ec.message() << " (" << root_ << ")\n";
+    }
+
+  private:
+    std::filesystem::path previous_, root_;
+};
+
 inline std::string scratchDir(const std::string &name)
 {
-    return (std::filesystem::temp_directory_path() / name).string();
+    return (std::filesystem::current_path() / name).string();
 }
 
 /* Suites that live outside test_main.cpp (tests/test_hardening.cpp). */
