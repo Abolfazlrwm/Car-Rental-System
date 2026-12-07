@@ -248,6 +248,19 @@ void testAtomicFileWrites()
     CHECK(!writeFileAtomically(dir + "/blocked.csv", "data", error));
     CHECK(!error.empty());
     CHECK(fs::is_directory(dir + "/blocked.csv/inner")); // untouched
+
+    // A directory is never a state file, even if it is empty and removable.
+    const auto emptyTarget = dir + "/empty.csv";
+    fs::create_directory(emptyTarget);
+    CHECK(!writeFileAtomically(emptyTarget, "data", error));
+    CHECK(fs::is_directory(emptyTarget));
+
+    // A pre-existing sibling is not ours to truncate, rename or clean up.
+    const auto occupied = path + ".tmp";
+    writeText(occupied, "keep these notes");
+    CHECK(writeFileAtomically(path, "replacement", error));
+    CHECK_EQ(readText(occupied), std::string("keep these notes"));
+    CHECK_EQ(readText(path), std::string("replacement"));
     removeTree(dir);
 }
 

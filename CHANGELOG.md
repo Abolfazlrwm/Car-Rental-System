@@ -6,6 +6,12 @@ The detailed v1.0 → v2.0 story lives in
 
 ## [Unreleased]
 
+- Failed state-file replacements no longer delete the destination. Saves use
+  an exclusively reserved staging directory and leave existing temporary
+  files alone.
+- The unit runner now uses a separate working directory per invocation, so
+  it can run alongside another suite or from a directory containing real data.
+
 ## [3.15.0] — 2026-12-07
 
 An engineering-audit release: every finding below was reproduced
