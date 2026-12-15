@@ -94,6 +94,11 @@ std::string formatMoney(double value)
 {
     if (!std::isfinite(value))
         return "0";
+    // From 2^46 on, adjacent binary64 values are at least 1/64 apart.
+    // Scaling to cents cannot add precision; it can change the amount or overflow.
+    constexpr double centResolutionLimit = 0x1p46;
+    if (std::abs(value) >= centResolutionLimit)
+        return formatNumber(value);
     return formatNumber(std::round(value * 100.0) / 100.0);
 }
 
