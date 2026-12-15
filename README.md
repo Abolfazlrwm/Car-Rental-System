@@ -29,6 +29,13 @@ There is also a live landing page, deployed automatically on every push:
 
 ![Landing page: the project summary, screenshot and links](docs/landing.png)
 
+**Try it without a compiler:** [open the rental desk](https://abolfazlrwm.github.io/Car-Rental-System/demo.html).
+The browser build runs the same C++ logic as the native application.
+To examine the data structures, start with the [test suite](tests/test_main.cpp):
+the AVL test inserts 500 ascending keys, while the hash-table test inserts
+500 entries into a table starting with 17 buckets. Those inputs exercise
+balancing and rehashing rather than just a typical rental transaction.
+
 ## Documentation
 
 | Document | What it covers |
