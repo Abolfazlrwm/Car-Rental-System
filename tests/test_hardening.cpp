@@ -14,6 +14,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -156,7 +157,15 @@ void testCsvCodec()
     CHECK_EQ(csv::formatMoney(1318.086), std::string("1318.09"));
     CHECK_EQ(csv::formatMoney(123456.78), std::string("123456.78"));
     CHECK_EQ(csv::formatMoney(540.0), std::string("540"));
+    CHECK_EQ(csv::formatMoney(-0.0), std::string("0"));
     CHECK_EQ(csv::formatMoney(std::nan("")), std::string("0"));
+    CHECK_EQ(csv::formatMoney(std::numeric_limits<double>::infinity()), std::string("0"));
+    // Scaling a large finite amount to cents used to change it or print it as zero.
+    for (const double amount : {100000000000000.03, std::numeric_limits<double>::max()})
+    {
+        CHECK_EQ(csv::formatMoney(amount), csv::formatNumber(amount));
+        CHECK_EQ(csv::formatMoney(-amount), csv::formatNumber(-amount));
+    }
     for (const double v : {0.1, 1.0 / 3.0, 2.0 / 3.0 * 1e6, 9876543.21, 1e-9, 4.35, 1e15 + 0.5})
     {
         double back = 0.0;
