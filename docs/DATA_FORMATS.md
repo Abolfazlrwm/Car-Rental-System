@@ -19,10 +19,12 @@ app to the demo seed.
   that reads back to exactly the same number (`846.81`, `1318.086`).
   Older releases rounded to six significant digits on every save
   (`123456.78` became `123457`).
-- **Atomic, verified saves**: each file is written to `<name>.tmp`,
-  flushed and checked, then renamed over the previous file — a crash or
-  a full disk leaves the old file intact. Files are written in binary
-  mode, so every platform produces the same LF-terminated bytes.
+- **Per-file replacement**: each save reserves a new sibling staging directory,
+  writes the complete file in binary mode, checks that closing it succeeded,
+  then renames the staged file over its destination. If replacement fails,
+  the destination is not unlinked or retried destructively. Pre-existing
+  staging paths are left alone. This is not a transaction across the seven
+  files, or a guarantee that writes survived power loss.
 - **Tolerant loading**: CRLF line endings (a file edited in Notepad) and
   a UTF-8 byte-order mark are accepted. Rows whose identity is broken —
   unknown role, duplicate key, a reference to a missing car or user, a

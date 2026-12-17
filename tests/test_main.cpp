@@ -464,7 +464,7 @@ static void testDates()
     CHECK(!Date::parseFlexible("car", s));
 
     // ---- legacy CSV round-trip: a pre-2.3.0 reservations.csv ------------
-    const std::string dir = "/tmp/crs_test_legacy_dates";
+    const std::string dir = scratchDir("crs_test_legacy_dates");
     removeTree(dir);
     {
         RentalManager m;
@@ -782,7 +782,7 @@ static void testRentalManagerFleetFilters()
 
 static void testRentalManagerPersistence()
 {
-    const std::string dir = "/tmp/crs_test_data";
+    const std::string dir = scratchDir("crs_test_data");
 
     removeTree(dir);
     {
@@ -831,8 +831,8 @@ static void testRentalManagerPersistence()
 
     // Loading from a missing directory fails gracefully.
     RentalManager fresh;
-    CHECK(!fresh.loadData("/tmp/definitely_missing_dir_xyz"));
-    CHECK(!fresh.hasDataOnDisk("/tmp/definitely_missing_dir_xyz"));
+    CHECK(!fresh.loadData(scratchDir("definitely_missing_dir_xyz")));
+    CHECK(!fresh.hasDataOnDisk(scratchDir("definitely_missing_dir_xyz")));
 }
 
 static void testRoleHierarchy()
@@ -983,7 +983,7 @@ static void testRentalManagerStats()
 
 static void testRentalManagerReports()
 {
-    const std::string dir = "/tmp/crs_test_reports";
+    const std::string dir = scratchDir("crs_test_reports");
     removeTree(dir);
 
     RentalManager m;
@@ -1358,7 +1358,7 @@ static void testJsonEscaping()
 
 static void testJsonExport()
 {
-    const std::string dir = "/tmp/crs_test_json";
+    const std::string dir = scratchDir("crs_test_json");
     removeTree(dir);
 
     /* ---- todaySerial round-trips through the calendar layer ---- */
@@ -1572,7 +1572,7 @@ static void testJsonExport()
 
 static void testJsonLoyaltyExport()
 {
-    const std::string dir = "/tmp/crs_test_json_loyalty";
+    const std::string dir = scratchDir("crs_test_json_loyalty");
     removeTree(dir);
 
     RentalManager m;
@@ -1872,10 +1872,10 @@ static void testAuditLog()
     AuditLog saved;
     saved.record("2026-11-08", "admin", "user.created", "Staff, \"big\"", true);
     saved.record("2026-11-08", "sara", "login.failed", "multi\nline", false);
-    CHECK(saved.saveCSV("/tmp/audit_roundtrip.csv"));
+    CHECK(saved.saveCSV(scratchDir("audit_roundtrip.csv")));
 
     AuditLog loaded;
-    CHECK(loaded.loadCSV("/tmp/audit_roundtrip.csv"));
+    CHECK(loaded.loadCSV(scratchDir("audit_roundtrip.csv")));
     CHECK_EQ(loaded.size(), std::size_t(2));
     const std::vector<AuditEntry> rows = loaded.all();
     CHECK(rows[0].detail == "Staff, \"big\"");
@@ -1887,7 +1887,7 @@ static void testAuditLog()
     // A missing file is not an error: fresh installs simply have
     // no trail yet.
     AuditLog fresh;
-    CHECK(!fresh.loadCSV("/tmp/definitely-missing-audit.csv"));
+    CHECK(!fresh.loadCSV(scratchDir("definitely-missing-audit.csv")));
     CHECK(fresh.empty());
 }
 
@@ -1915,7 +1915,7 @@ static void testRbacEnforcement()
     // Staff cannot export: denied at the facade, and the denial is
     // attributed and explained in the trail.
     const std::size_t before = m.auditLog().size();
-    CHECK(!m.exportFleetReport("/tmp/staff_denied_export.csv"));
+    CHECK(!m.exportFleetReport(scratchDir("staff_denied_export.csv")));
     const std::vector<AuditEntry> trail = m.auditLog().all();
     CHECK_EQ(trail.size(), before + 1);
     CHECK(!trail.back().allowed);
@@ -1936,14 +1936,14 @@ static void testRbacEnforcement()
     CHECK(m.hasPermission(Permission::EXPORT_REPORTS));
     CHECK(m.hasPermission(Permission::MANAGE_USERS));
     CHECK(m.hasPermission(Permission::VIEW_AUDIT_LOG));
-    CHECK(m.exportFleetReport("/tmp/manager_export.csv"));
+    CHECK(m.exportFleetReport(scratchDir("manager_export.csv")));
     CHECK(m.auditLog().all().back().action == "export.fleet");
     CHECK(m.auditLog().all().back().allowed);
 
     // The whole trail survives save/load for the next session.
-    CHECK(m.saveData("/tmp/rbac_data_dir"));
+    CHECK(m.saveData(scratchDir("rbac_data_dir")));
     RentalManager reloaded;
-    CHECK(reloaded.loadData("/tmp/rbac_data_dir"));
+    CHECK(reloaded.loadData(scratchDir("rbac_data_dir")));
     CHECK(reloaded.auditLog().size() == m.auditLog().size());
     CHECK(reloaded.auditLog().all().back().action == "export.fleet");
 
@@ -2229,9 +2229,9 @@ static void testRentalManagerWaitlist()
     CHECK(m.totalWaitlisted() == std::size_t(1));
 
     /* ---- waitlist.csv round-trip ---- */
-    CHECK(m.saveData("/tmp/waitlist_data_dir"));
+    CHECK(m.saveData(scratchDir("waitlist_data_dir")));
     RentalManager reloaded;
-    CHECK(reloaded.loadData("/tmp/waitlist_data_dir"));
+    CHECK(reloaded.loadData(scratchDir("waitlist_data_dir")));
     CHECK(reloaded.totalWaitlisted() == std::size_t(1));
     reloaded.login("parisa", "pass1234");
     CHECK(reloaded.myWaitlist().size() == std::size_t(1));
@@ -2352,7 +2352,7 @@ static void testLoyaltyMaths()
 /// counters round-trip through users.csv.
 static void testRentalManagerLoyalty()
 {
-    const std::string dir = "/tmp/crs_loyalty_data";
+    const std::string dir = scratchDir("crs_loyalty_data");
     removeTree(dir);
 
     RentalManager m;
@@ -2535,7 +2535,7 @@ static void testRentalManagerLoyalty()
 /// users.csv that also exercises the legacy (7-column) row shape.
 static void testLoyaltyOverview()
 {
-    const std::string dir = "/tmp/crs_loyalty_overview";
+    const std::string dir = scratchDir("crs_loyalty_overview");
     removeTree(dir);
     std::filesystem::create_directories(dir);
 
@@ -2725,7 +2725,7 @@ static void testReminderMaths()
 
 static void testRecurringFacade()
 {
-    const std::string dir = "/tmp/crs_recurring";
+    const std::string dir = scratchDir("crs_recurring");
     removeTree(dir);
     std::filesystem::create_directories(dir);
 
@@ -2883,7 +2883,7 @@ static void testRecurringFacade()
 
 static void testRentalManagerReminders()
 {
-    const std::string dir = "/tmp/crs_reminders";
+    const std::string dir = scratchDir("crs_reminders");
     removeTree(dir);
     std::filesystem::create_directories(dir);
 
@@ -3015,7 +3015,7 @@ static void testRescheduleMoveRules()
 
 static void testRentalManagerReschedule()
 {
-    const std::string dir = "/tmp/crs_reschedule";
+    const std::string dir = scratchDir("crs_reschedule");
     removeTree(dir);
     std::filesystem::create_directories(dir);
 
@@ -3223,7 +3223,7 @@ static void testRentalManagerReschedule()
 
 static void testRentalHistoryLedger()
 {
-    const std::string dir = "/tmp/crs_rental_history";
+    const std::string dir = scratchDir("crs_rental_history");
     removeTree(dir);
     std::filesystem::create_directories(dir);
 
@@ -3355,7 +3355,7 @@ static void testMonthlyReportBuilder()
 /// report, permissions gate both, and everything round-trips.
 static void testRentalManagerMonthly()
 {
-    const std::string dir = "/tmp/crs_monthly";
+    const std::string dir = scratchDir("crs_monthly");
     removeTree(dir);
     std::filesystem::create_directories(dir);
 
@@ -4187,6 +4187,7 @@ static void test_compliance_and_service()
 
 int main()
 {
+    const TestWorkspace workspace;
     std::cout << "==== Car Rental System — unit tests ====\n";
 
     // Login/lockout/CSV suites do hundreds of password derivations; at the

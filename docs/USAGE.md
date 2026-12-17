@@ -400,12 +400,13 @@ income report as a cost; since v3.15.0 the log survives restarts
 ## Saving and data safety
 
 - **Autosave** (v3.15.0): every action that changed something is saved
-  immediately — a crash or a closed terminal loses at most the action
-  in progress. Option 14 still saves on demand.
-- **Atomic writes**: each file is written to `<name>.tmp`, verified and
-  then renamed over the old one, so a full disk or a crash never leaves
-  a half-written file. A failed save says why, and *Exit* asks before
-  discarding unsaved work.
+  after the action completes. Option 14 still saves on demand. Keep a
+  separate backup for recovery after interrupted saves or power loss.
+- **Atomic replacement per file**: the app writes and closes a new file
+  before replacing the previous copy. If replacement fails (for example,
+  the destination is a directory), the app reports the error and leaves
+  that destination alone. Earlier files in the same save may already have
+  been updated.
 - **Damaged files**: rows that cannot be loaded are skipped and listed
   at startup instead of crashing the program; the untouched originals
   are copied to `data/backups/load-repair-<timestamp>/` first.
