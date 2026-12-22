@@ -23,7 +23,7 @@ jobs:
       # arm64 builds run through QEMU emulation.
       - uses: docker/setup-qemu-action@v3
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Compute the lowercase image name (GHCR requires it)
         id: img
