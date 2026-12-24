@@ -31,7 +31,7 @@ jobs:
       # deploy time from HEAD — the live demo always matches the repo,
       # and features like the ▶ Auto-play demo button (callMain with
       # --demo) work against the current sources, not a stale bundle.
-      - uses: mymindstorm/setup-emsdk@v14
+      - uses: mymindstorm/setup-emsdk@v16
         with:
           version: 3.1.74
 
